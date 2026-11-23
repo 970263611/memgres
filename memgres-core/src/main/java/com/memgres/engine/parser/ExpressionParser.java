@@ -1758,12 +1758,9 @@ public class ExpressionParser {
             } else if (match(TokenType.JSON_DELETE_PATH)) {
                 expr = new BinaryExpr(expr, BinaryExpr.BinOp.JSON_DELETE_PATH, parsePrimaryWithCasts());
             } else if (check(TokenType.LEFT_BRACKET)) {
-                // PG rejects ARRAY[...][n] (bare array literal subscript); requires (ARRAY[...])[n]
-                if (expr instanceof ArrayExpr && !((ArrayExpr) expr).isRow()
-                        && pos >= 1 && tokens.get(pos - 1).type() == TokenType.RIGHT_BRACKET) {
-                    ArrayExpr ae = (ArrayExpr) expr;
-                    throw new ParseException("syntax error at or near \"[\"", peek());
-                }
+                // PostgreSQL allows a bare ARRAY constructor to be subscripted directly:
+                // ARRAY[1,2,3][2] is the same as (ARRAY[1,2,3])[2].  The postfix loop below
+                // already builds a SubscriptExpr over any expression, so no special case needed.
                 // Every pair of brackets that follows belongs to the same reference: PostgreSQL
                 // reads a[1][2] as one subscript into a two-dimensional array, not as a subscript
                 // of a subscript.
@@ -2275,6 +2272,18 @@ public class ExpressionParser {
 
             // Function call: name(...)
             if (check(TokenType.LEFT_PAREN)) {
+                // reg* display types and other names that exist only as cast targets are written
+                // like functions in PG (regoper('||/')). Their evaluation does not dispatch through
+                // the function machinery, so read the single argument as a CAST to that type.
+                String lowerName = name.toLowerCase(java.util.Locale.ROOT);
+                if (com.memgres.engine.DataType.isCoercionOnlyTypeName(lowerName)) {
+                    advance(); // (
+                    List<Expression> coercedArgs = parseFunctionArgList();
+                    expect(TokenType.RIGHT_PAREN);
+                    if (coercedArgs.size() == 1) {
+                        return new CastExpr(coercedArgs.get(0), lowerName);
+                    }
+                }
                 return parseFunctionCallExpr(name);
             }
 

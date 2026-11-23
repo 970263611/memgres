@@ -62,6 +62,24 @@ public class Database {
     private final Map<String, ExtendedStatistic> extendedStatistics = new ConcurrentHashMap<>();
 
     /**
+     * Per-relation planner statistics written by pg_restore_relation_stats(). Keyed the same way
+     * pg_class OIDs are ("rel:" + schema + "." + name), with four slots in this order: relpages
+     * (Integer), reltuples (Float), relallvisible (Integer), relallfrozen (Integer). A null slot
+     * means the caller did not supply that field, so pg_class keeps its computed value.
+     */
+    private final Map<String, Object[]> relationStats = new ConcurrentHashMap<>();
+
+    /**
+     * Per-attribute statistics written by pg_restore_attribute_stats(). Outer key is the same
+     * "rel:schema.name" key as relationStats; inner key is the lower-cased column name. The value
+     * holds the 13 mutable pg_stats columns in order: null_frac, avg_width, n_distinct,
+     * most_common_vals, most_common_freqs, histogram_bounds, correlation, most_common_elems,
+     * most_common_elem_freqs, elem_count_histogram, range_length_histogram, range_empty_frac,
+     * range_bounds_histogram.
+     */
+    private final Map<String, Map<String, Object[]>> attributeStats = new ConcurrentHashMap<>();
+
+    /**
      * Which OID was handed out for which object. It belongs to the database and not to a
      * connection's catalog: PostgreSQL's OIDs are a property of the object, so a table has the
      * same number on every connection and a rename run on one moves the number for all of them.
@@ -2174,6 +2192,86 @@ public class Database {
 
     public Map<String, ExtendedStatistic> getAllExtendedStatistics() {
         return extendedStatistics;
+    }
+
+    // Relation-level and attribute-level statistics restored by pg_restore_*. Both maps key by
+    // the same "rel:schema.name" OID key pg_class uses, so one builder serves both.
+    private static final int REL_STAT_SLOTS = 4;   // relpages, reltuples, relallvisible, relallfrozen
+    private static final int ATTR_STAT_SLOTS = 13; // the mutable pg_stats columns
+
+    private static String statsRelKey(String schema, String relation) {
+        return "rel:" + schema + "." + relation;
+    }
+
+    /** The key prefix for every relation of a schema, used when a DROP SCHEMA clears their stats. */
+    private static String statsKeyPrefix(String schema) {
+        return "rel:" + schema + ".";
+    }
+
+    public void setRelationStats(String schema, String relation, Object[] stats) {
+        String key = statsRelKey(schema, relation);
+        Object[] merged = relationStats.get(key);
+        if (merged == null) {
+            merged = new Object[REL_STAT_SLOTS];
+            relationStats.put(key, merged);
+        }
+        // A restore that sets only relpages leaves the other slots as they were; null means
+        // "not supplied" and must not wipe a value an earlier restore supplied.
+        for (int i = 0; i < REL_STAT_SLOTS; i++) {
+            if (i < stats.length && stats[i] != null) merged[i] = stats[i];
+        }
+    }
+
+    public Object[] getRelationStats(String schema, String relation) {
+        return relationStats.get(statsRelKey(schema, relation));
+    }
+
+    public void clearRelationStats(String schema, String relation) {
+        relationStats.remove(statsRelKey(schema, relation));
+    }
+
+    /** Replace a relation's whole stats slot (used by rollback); null removes it. */
+    public void replaceRelationStats(String schema, String relation, Object[] exact) {
+        if (exact == null) relationStats.remove(statsRelKey(schema, relation));
+        else relationStats.put(statsRelKey(schema, relation), exact);
+    }
+
+    public Map<String, Object[]> getAllRelationStats() {
+        return relationStats;
+    }
+
+    // Attribute-level statistics restored by pg_restore_attribute_stats().
+
+    /** Merge one column's restored stats; null slots keep any earlier value. */
+    public void setAttributeStats(String schema, String relation, String attname, Object[] stats) {
+        Map<String, Object[]> cols = attributeStats.computeIfAbsent(
+                statsRelKey(schema, relation), k -> new ConcurrentHashMap<>());
+        Object[] merged = cols.computeIfAbsent(attname.toLowerCase(java.util.Locale.ROOT), k -> new Object[ATTR_STAT_SLOTS]);
+        for (int i = 0; i < ATTR_STAT_SLOTS && i < stats.length; i++) {
+            if (stats[i] != null) merged[i] = stats[i];
+        }
+    }
+
+    public Map<String, Object[]> getAttributeStats(String schema, String relation) {
+        return attributeStats.get(statsRelKey(schema, relation));
+    }
+
+    public void clearAttributeStats(String schema, String relation, String attname) {
+        Map<String, Object[]> cols = attributeStats.get(statsRelKey(schema, relation));
+        if (cols != null) {
+            if (attname == null) cols.clear();
+            else cols.remove(attname.toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    /** Replace a relation's whole attribute-stats map (used by rollback); null removes it. */
+    public void replaceAttributeStats(String schema, String relation, Map<String, Object[]> exact) {
+        if (exact == null) attributeStats.remove(statsRelKey(schema, relation));
+        else attributeStats.put(statsRelKey(schema, relation), exact);
+    }
+
+    public Map<String, Map<String, Object[]>> getAllAttributeStats() {
+        return attributeStats;
     }
 
     // Sequences
@@ -4855,6 +4953,12 @@ public class Database {
      */
     public void removeSchemaObjects(String schemaName) {
         schemaObjectRegistry.remove(schemaName.toLowerCase(java.util.Locale.ROOT));
+        // Restored statistics belong to the relation objects a schema held. Dropping the schema
+        // discards those objects, so a later relation of the same name must not inherit their
+        // stats; OIDs are recycled and the keys are name-based.
+        String prefix = statsKeyPrefix(schemaName);
+        relationStats.keySet().removeIf(k -> k.startsWith(prefix));
+        attributeStats.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     // ---- FDW accessors ----

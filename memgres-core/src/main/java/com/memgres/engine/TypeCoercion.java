@@ -937,6 +937,7 @@ public final class TypeCoercion {
         if (val instanceof RegclassValue) return ((RegclassValue) val).oid();
         if (val instanceof RegtypeValue) return ((RegtypeValue) val).oid();
         if (val instanceof RegprocValue) return ((RegprocValue) val).oid();
+        if (val instanceof RegcollationValue) return ((RegcollationValue) val).oid();
         // PG 18 casts bytea to integer by reading the bytes as the integer's own big-endian
         // representation. Without this the byte array fell through to the text path and the
         // client was shown a Java array identity — "[B@5a688f2e" — as if it were its input.
@@ -1015,6 +1016,13 @@ public final class TypeCoercion {
         }
         if (val instanceof Number) return ((Number) val).longValue();
         if (val instanceof Boolean) return ((Boolean) val) ? 1L : 0L;
+        // Every OID alias widens the same way to int8; regclass, regtype and regproc already
+        // take this path through toInteger, and a collation is one of them. Reading the name
+        // as text here refused a bigint cast that PostgreSQL accepts.
+        if (val instanceof RegclassValue || val instanceof RegtypeValue
+                || val instanceof RegprocValue || val instanceof RegcollationValue) {
+            return toInteger(val).longValue();
+        }
         String s = val.toString().trim();
         if (s.isEmpty()) throw new MemgresException("invalid input syntax for type bigint: \"\"", "22P02");
         java.math.BigInteger parsed = parseIntegerText(s);
@@ -1112,7 +1120,18 @@ public final class TypeCoercion {
     public static PgMoney toMoney(Object val) {
         if (val instanceof PgMoney) return (PgMoney) val;
         if (val instanceof BigDecimal) return new PgMoney((BigDecimal) val);
-        if (val instanceof Number) return new PgMoney(BigDecimal.valueOf(((Number) val).doubleValue()));
+        if (val instanceof java.math.BigInteger) {
+            return new PgMoney(new BigDecimal((java.math.BigInteger) val));
+        }
+        // PG casts an integer to money with an int64 multiply by 100 (int8_cash),
+        // never through float8. A double cannot hold 12345678901234567 exactly,
+        // so converting via doubleValue() gave ...568.00 instead of ...567.00.
+        if (val instanceof Byte || val instanceof Short || val instanceof Integer || val instanceof Long) {
+            return new PgMoney(BigDecimal.valueOf(((Number) val).longValue()));
+        }
+        if (val instanceof Float || val instanceof Double) {
+            return new PgMoney(BigDecimal.valueOf(((Number) val).doubleValue()));
+        }
         return PgMoney.parse(val.toString());
     }
 
@@ -3304,17 +3323,31 @@ public final class TypeCoercion {
         // PgEnum: compare by ordinal when both are PgEnum, fall through to string otherwise
         if (a instanceof AstExecutor.PgEnum && b instanceof AstExecutor.PgEnum) return ((AstExecutor.PgEnum) a).compareTo(((AstExecutor.PgEnum) b));
 
-        // PgMoney comparison
+        // PgMoney comparison. An untyped literal beside money is read as money by
+        // PostgreSQL (e.g. m <= '$123.00'), so parse it rather than comparing the
+        // money amount against the literal's text.
         if (a instanceof PgMoney && b instanceof PgMoney) return ((PgMoney) a).compareTo((PgMoney) b);
+        if (a instanceof PgMoney && b instanceof CharSequence) {
+            return ((PgMoney) a).compareTo(PgMoney.parse(b.toString()));
+        }
+        if (b instanceof PgMoney && a instanceof CharSequence) {
+            return PgMoney.parse(a.toString()).compareTo((PgMoney) b);
+        }
         if (a instanceof PgMoney) return compare(((PgMoney) a).getValue(), b);
         if (b instanceof PgMoney) return compare(a, ((PgMoney) b).getValue());
+
+        // A collation reference orders by its OID, not by the text it prints, the same way a
+        // regclass or a regproc compares by the number it holds. Left as text, comparing one
+        // to 950 answered C against 950 instead of 950 against 950.
+        if (a instanceof RegcollationValue) return compare(((RegcollationValue) a).oid(), b);
+        if (b instanceof RegcollationValue) return compare(a, ((RegcollationValue) b).oid());
 
         // Both numbers: promote and compare
         if (a instanceof Number && b instanceof Number) {
             // Two whole numbers are compared as whole numbers. Promoting them to double first
             // lost the low bits of anything past 2^53, so two distinct bigints compared equal
             // and max() over a column of them answered the smaller one.
-            if (isIntegral((Number) a) && isIntegral((Number) b)) {
+            if (NumericLimits.isIntegral((Number) a) && NumericLimits.isIntegral((Number) b)) {
                 return toBigInteger((Number) a).compareTo(toBigInteger((Number) b));
             }
             // Handle NaN and Infinity for numeric type: NaN sorts as greatest (PG semantics)
@@ -3457,12 +3490,6 @@ public final class TypeCoercion {
      */
     static int pgStringCompare(String a, String b) {
         return a.compareTo(b);
-    }
-
-    /** Whether this number holds a whole value exactly, so it can be compared as one. */
-    private static boolean isIntegral(Number n) {
-        return n instanceof Integer || n instanceof Long || n instanceof Short
-                || n instanceof Byte || n instanceof java.math.BigInteger;
     }
 
     private static java.math.BigInteger toBigInteger(Number n) {
@@ -3673,7 +3700,7 @@ public final class TypeCoercion {
         if (a instanceof Number && b instanceof Number) {
             // Two whole numbers are equal only if they are the same whole number; going through
             // double first made every pair past 2^53 that shared a mantissa compare equal.
-            if (isIntegral((Number) a) && isIntegral((Number) b)) {
+            if (NumericLimits.isIntegral((Number) a) && NumericLimits.isIntegral((Number) b)) {
                 return toBigInteger((Number) a).equals(toBigInteger((Number) b));
             }
             // Handle NaN/Infinity: these can't be converted to BigDecimal

@@ -378,6 +378,8 @@ class MathFunctions {
                         executor.evalExpr(fn.args().get(0), ctx));
                 if (av == null || bv == null) return null;
                 // numeric has no int8 ceiling, so |-9223372036854775808| is a perfectly good gcd
+                // PG's numeric gcd/lcm answer NaN when either operand is NaN or infinity.
+                if (special(av) != null || special(bv) != null) return Double.valueOf(Double.NaN);
                 if (isNumeric(av) || isNumeric(bv)) {
                     BigDecimal x = toBigDecimal(av);
                     BigDecimal y = toBigDecimal(bv);
@@ -401,6 +403,7 @@ class MathFunctions {
                 Object bv = readAs(executor.evalExpr(fn.args().get(1), ctx),
                         executor.evalExpr(fn.args().get(0), ctx));
                 if (av == null || bv == null) return null;
+                if (special(av) != null || special(bv) != null) return Double.valueOf(Double.NaN);
                 if (isNumeric(av) || isNumeric(bv)) {
                     BigDecimal x = toBigDecimal(av);
                     BigDecimal y = toBigDecimal(bv);
@@ -577,7 +580,10 @@ class MathFunctions {
         if (model instanceof Short) return TypeCoercion.coerce(value, DataType.SMALLINT);
         if (model instanceof Integer) return TypeCoercion.coerce(value, DataType.INTEGER);
         if (model instanceof Long) return TypeCoercion.coerce(value, DataType.BIGINT);
-        if (model instanceof BigDecimal) return TypeCoercion.toBigDecimal(value);
+        if (model instanceof BigDecimal) {
+            Double special = NumericLimits.specialNumericOrNull(value);
+            return special != null ? special : TypeCoercion.toBigDecimal(value);
+        }
         if (model instanceof Double || model instanceof Float) {
             return TypeCoercion.coerce(value, DataType.DOUBLE_PRECISION);
         }

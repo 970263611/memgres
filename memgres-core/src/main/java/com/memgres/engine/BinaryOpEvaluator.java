@@ -1903,6 +1903,75 @@ class BinaryOpEvaluator {
         }
     }
 
+    // ---- money arithmetic ----
+    //
+    // PostgreSQL implements money as an int64 count of cents in cash.c, with
+    // operator-specific rules: + and - are checked int64 adds, * and / by an
+    // integer are checked int64 multiplies/truncating divides, and * and / by
+    // a float round the cent count with rint (half to even). Routing money
+    // through the generic BigDecimal numeric path lost cents and used HALF_UP,
+    // so all four operators are dispatched here instead.
+
+    /**
+     * The money operand of an arithmetic operator. PostgreSQL reads an untyped literal beside a
+     * money as money, so a String here is parsed by money's own input function, not coerced to a
+     * plain number.
+     */
+    private static PgMoney toMoneyOperand(Object v) {
+        if (v instanceof PgMoney) return (PgMoney) v;
+        if (v instanceof Number) return TypeCoercion.toMoney(v);
+        return PgMoney.parse(String.valueOf(v));
+    }
+
+    /**
+     * The non-money operand of money * number or money / number, or null when it is not a number
+     * either side can read. null hands the operator back to the generic path, which raises the
+     * "operator does not exist" error with both operand types named.
+     */
+    private static Number asMoneyNumber(Object v) {
+        if (v instanceof Number) return (Number) v;
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            try { return Long.valueOf(s); } catch (NumberFormatException ignored) { }
+            try { return Double.valueOf(s); } catch (NumberFormatException ignored) { }
+        }
+        return null;
+    }
+
+    /** money + money: a checked int64 addition of the two cent counts. */
+    private static PgMoney moneyAdd(Object left, Object right) {
+        return toMoneyOperand(left).add(toMoneyOperand(right));
+    }
+
+    /** money - money: a checked int64 subtraction of the two cent counts. */
+    private static PgMoney moneySubtract(Object left, Object right) {
+        return toMoneyOperand(left).subtract(toMoneyOperand(right));
+    }
+
+    /** null means "no PG operator applies here", so the generic path may decide. */
+    private static Object moneyMultiply(Object left, Object right) {
+        boolean lm = left instanceof PgMoney;
+        PgMoney money = lm ? (PgMoney) left : (PgMoney) right;
+        Object other = lm ? right : left;
+        if (other instanceof PgMoney) return null; // PG defines no money * money
+        Number n = asMoneyNumber(other);
+        if (n == null) return null;
+        if (NumericLimits.isIntegral(n)) return money.multiplyByInteger(n.longValue());
+        return money.multiplyByFloat(n.doubleValue());
+    }
+
+    /** null means "no PG operator applies here", so the generic path may decide. */
+    private static Object moneyDivide(Object left, Object right) {
+        boolean lm = left instanceof PgMoney;
+        boolean rm = right instanceof PgMoney;
+        if (lm && rm) return ((PgMoney) left).divideByMoney((PgMoney) right);
+        if (!lm) return null; // PG defines no number / money
+        Number n = asMoneyNumber(right);
+        if (n == null) return null;
+        if (NumericLimits.isIntegral(n)) return ((PgMoney) left).divideByInteger(n.longValue());
+        return ((PgMoney) left).divideByFloat(n.doubleValue());
+    }
+
     private Object evalBuiltinBinary(BinaryExpr.BinOp op, Object left, Object right) {
         return evalBuiltinBinary(op, left, right, false);
     }
@@ -1916,6 +1985,9 @@ class BinaryOpEvaluator {
             boolean jsonContainment) {
         switch (op) {
             case ADD:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    return moneyAdd(left, right);
+                }
                 // inet + integer arithmetic
                 if (left instanceof InetValue && right instanceof Number) {
                     return ((InetValue) left).add(((Number) right).longValue());
@@ -1925,6 +1997,9 @@ class BinaryOpEvaluator {
                 }
                 return executor.dateTimeAdd(left, right);
             case SUBTRACT:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    return moneySubtract(left, right);
+                }
                 // inet - integer or inet - inet
                 if (left instanceof InetValue && right instanceof Number) {
                     return ((InetValue) left).subtract(((Number) right).longValue());
@@ -1934,6 +2009,10 @@ class BinaryOpEvaluator {
                 }
                 return executor.dateTimeSubtract(left, right);
             case MULTIPLY:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    Object product = moneyMultiply(left, right);
+                    if (product != null) return product;
+                }
                 if (left instanceof InetValue || left instanceof MacaddrValue || left instanceof Macaddr8Value
                         || right instanceof InetValue || right instanceof MacaddrValue || right instanceof Macaddr8Value) {
                     String lt = ConstraintValidator.pgTypeNameOf(left);
@@ -1954,9 +2033,11 @@ class BinaryOpEvaluator {
                     String ls = (String) left;
                     return GeometricOperations.divide(ls, rs);
                 }
-                // money / money → float8 (PG behavior)
-                if (left instanceof PgMoney && right instanceof PgMoney) {
-                    return ((PgMoney) left).divideByMoney((PgMoney) right);
+                // money division: money/money → float8, money/integer truncates,
+                // money/float rounds with rint (PG cash.c semantics)
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    Object quotient = moneyDivide(left, right);
+                    if (quotient != null) return quotient;
                 }
                 rejectFloatDivisionByZero(left, right);
                 return executor.numericOp(left, right, (a, b) -> a / b, BinaryOpEvaluator::divideExact,
@@ -3508,6 +3589,9 @@ class BinaryOpEvaluator {
     private Object evalBuiltinValues(BinaryExpr.BinOp op, Object left, Object right) {
         switch (op) {
             case ADD:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    return moneyAdd(left, right);
+                }
                 if (left instanceof InetValue && right instanceof Number) {
                     return ((InetValue) left).add(((Number) right).longValue());
                 }
@@ -3516,6 +3600,9 @@ class BinaryOpEvaluator {
                 }
                 return executor.dateTimeAdd(left, right);
             case SUBTRACT:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    return moneySubtract(left, right);
+                }
                 if (left instanceof InetValue && right instanceof Number) {
                     return ((InetValue) left).subtract(((Number) right).longValue());
                 }
@@ -3524,6 +3611,10 @@ class BinaryOpEvaluator {
                 }
                 return executor.dateTimeSubtract(left, right);
             case MULTIPLY:
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    Object product = moneyMultiply(left, right);
+                    if (product != null) return product;
+                }
                 if (left instanceof InetValue || left instanceof MacaddrValue || left instanceof Macaddr8Value
                         || right instanceof InetValue || right instanceof MacaddrValue || right instanceof Macaddr8Value) {
                     String lt = ConstraintValidator.pgTypeNameOf(left);
@@ -3544,9 +3635,11 @@ class BinaryOpEvaluator {
                     String ls = (String) left;
                     return GeometricOperations.divide(ls, rs);
                 }
-                // money / money → float8 (PG behavior)
-                if (left instanceof PgMoney && right instanceof PgMoney) {
-                    return ((PgMoney) left).divideByMoney((PgMoney) right);
+                // money division: money/money → float8, money/integer truncates,
+                // money/float rounds with rint (PG cash.c semantics)
+                if (left instanceof PgMoney || right instanceof PgMoney) {
+                    Object quotient = moneyDivide(left, right);
+                    if (quotient != null) return quotient;
                 }
                 rejectFloatDivisionByZero(left, right);
                 return executor.numericOp(left, right, (a, b) -> a / b, BinaryOpEvaluator::divideExact,

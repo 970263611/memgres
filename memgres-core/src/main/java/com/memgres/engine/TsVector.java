@@ -302,9 +302,15 @@ public class TsVector {
                         numSb.append(input.charAt(i));
                         i++;
                     }
+                    // Weight letters may repeat in PG's input (a lower-case letter, '*' for A):
+                    // the first non-D one wins and a second distinct one is a syntax error.
                     char weight = 'D';
-                    if (i < len && weightOf(input.charAt(i)) != 0) {
-                        weight = weightOf(input.charAt(i));
+                    boolean weightSet = false;
+                    while (i < len) {
+                        char w = weightOf(input.charAt(i));
+                        if (w == 0) break;
+                        if (weightSet && w != 'D') throw syntaxErrorIn(input);
+                        if (w != 'D') { weight = w; weightSet = true; }
                         i++;
                     }
                     if (numSb.length() == 0) throw syntaxErrorIn(input);
@@ -941,7 +947,11 @@ public class TsVector {
             // A lexeme is written between quotes, so a quote inside one is written twice --
             // otherwise the text closes the lexeme early and cannot be read back as what it
             // was written from, which is the whole point of having a text form.
-            sb.append("'").append(entry.getKey().replace("'", "''")).append("'");
+            // tsvectorout doubles both a quote and a backslash (PG18 tsvector.c:345-349). The
+            // reader undoes both, so without the backslash doubling a lexeme loses characters
+            // on every output/input round trip.
+            String escaped = entry.getKey().replace("\\", "\\\\").replace("'", "''");
+            sb.append("'").append(escaped).append("'");
             List<PosEntry> positions = entry.getValue();
             if (!positions.isEmpty()) {
                 // Build position string, only emit if there are actual positions > 0

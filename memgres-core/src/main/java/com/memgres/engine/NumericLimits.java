@@ -62,6 +62,23 @@ final class NumericLimits {
         return false;
     }
 
+    /** True when the value is the numeric NaN (as opposed to an infinity). */
+    static boolean isNaN(Object val) {
+        Double special = specialNumericOrNull(val);
+        return special != null && special.isNaN();
+    }
+
+    /**
+     * Whether a number holds a whole value exactly and fits a signed 64-bit read, so that
+     * multiplying or dividing by it can take the exact integer path instead of a double one.
+     * BigInteger belongs here too: reading one through {@code doubleValue()} loses the low
+     * digits of a wide integer, the very error the integer path exists to avoid.
+     */
+    static boolean isIntegral(Number n) {
+        return n instanceof Byte || n instanceof Short || n instanceof Integer
+                || n instanceof Long || n instanceof java.math.BigInteger;
+    }
+
     /**
      * The special numeric a value denotes, or null when it is an ordinary number. Recognises
      * the spellings PG's numeric input accepts, which are case-insensitive and allow a sign.
@@ -79,6 +96,18 @@ final class NumericLimits {
         if (s.equals("infinity") || s.equals("inf")) return Double.valueOf(Double.POSITIVE_INFINITY);
         if (s.equals("-infinity") || s.equals("-inf")) return Double.valueOf(Double.NEGATIVE_INFINITY);
         return null;
+    }
+
+    /**
+     * Reject a numeric series bound that is NaN or infinity. PostgreSQL names the argument that
+     * cannot be a bound in its own message rather than letting a BigDecimal conversion throw.
+     *
+     * @param role the argument's name as PostgreSQL prints it (start value, stop value, step size)
+     * @param val the evaluated argument
+     */
+    static void rejectSeriesBound(String role, Object val) {
+        if (!isSpecial(val)) return;
+        throw new MemgresException(role + " cannot be " + (isNaN(val) ? "NaN" : "infinity"), "22023");
     }
 
     // ---- two's-complement boundaries ----

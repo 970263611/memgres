@@ -5815,4 +5815,115 @@ public class Session {
             return "SetReloptionsUndo[table=" + (table == null ? null : table.getName()) + "]";
         }
     }
+
+    /** A deep copy of one column's statistic slots, for a rollback snapshot. */
+    private static Object[] copyStatSlots(Object[] slots) {
+        return slots == null ? null : slots.clone();
+    }
+
+    /** A deep copy of a relation's per-column statistics, for a rollback snapshot. */
+    private static Map<String, Object[]> copyStatColumns(Map<String, Object[]> columns) {
+        if (columns == null) return null;
+        Map<String, Object[]> copy = new java.util.HashMap<>();
+        for (Map.Entry<String, Object[]> e : columns.entrySet()) {
+            copy.put(e.getKey(), copyStatSlots(e.getValue()));
+        }
+        return copy;
+    }
+
+    /**
+     * Undo the statistics cleanup a DROP SCHEMA performs. The relations a schema held are
+     * restored by DropSchemaUndo on rollback, but their restored planner statistics live in a
+     * separate database-wide map that removeSchemaObjects clears; without this entry a rolled
+     * back DROP SCHEMA comes back with zeroed statistics.
+     */
+    public static final class SchemaStatsUndo implements UndoEntry {
+        private final String prefix;
+        private final Map<String, Object[]> relationStats;
+        private final Map<String, Map<String, Object[]>> attributeStats;
+
+        public SchemaStatsUndo(Database db, String schemaName) {
+            this.prefix = "rel:" + schemaName + ".";
+            this.relationStats = new java.util.HashMap<>();
+            this.attributeStats = new java.util.HashMap<>();
+            for (Map.Entry<String, Object[]> e : db.getAllRelationStats().entrySet()) {
+                if (e.getKey().startsWith(prefix)) {
+                    relationStats.put(e.getKey(), copyStatSlots(e.getValue()));
+                }
+            }
+            for (Map.Entry<String, Map<String, Object[]>> e : db.getAllAttributeStats().entrySet()) {
+                if (!e.getKey().startsWith(prefix)) continue;
+                attributeStats.put(e.getKey(), copyStatColumns(e.getValue()));
+            }
+        }
+
+        @Override
+        public void undo(Database db) {
+            for (Map.Entry<String, Object[]> e : relationStats.entrySet()) {
+                db.getAllRelationStats().put(e.getKey(), e.getValue());
+            }
+            for (Map.Entry<String, Map<String, Object[]>> e : attributeStats.entrySet()) {
+                db.getAllAttributeStats().put(e.getKey(), e.getValue());
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "SchemaStatsUndo[" + prefix + "]";
+        }
+    }
+
+    /**
+     * Undo a pg_restore_relation_stats / pg_clear_relation_stats call. Planner statistics are
+     * catalog state: like COMMENT or ALTER, they live inside the transaction that wrote them and
+     * a rollback must put back whatever slots existed before the call.
+     */
+    public static final class RelationStatsUndo implements UndoEntry {
+        private final String schema;
+        private final String relation;
+        private final Object[] previous;
+
+        public RelationStatsUndo(String schema, String relation, Object[] previous) {
+            this.schema = schema;
+            this.relation = relation;
+            this.previous = copyStatSlots(previous);
+        }
+
+        @Override
+        public void undo(Database db) {
+            db.replaceRelationStats(schema, relation, previous);
+        }
+
+        @Override
+        public String toString() {
+            return "RelationStatsUndo[" + schema + "." + relation + "]";
+        }
+    }
+
+    /**
+     * Undo a pg_restore_attribute_stats / pg_clear_attribute_stats call. The whole per-relation
+     * column map is snapshotted because a single call may add, merge into, or clear several
+     * columns (clear with a null attname drops all of them).
+     */
+    public static final class AttributeStatsUndo implements UndoEntry {
+        private final String schema;
+        private final String relation;
+        private final Map<String, Object[]> previous;
+
+        public AttributeStatsUndo(String schema, String relation, Map<String, Object[]> previous) {
+            this.schema = schema;
+            this.relation = relation;
+            this.previous = copyStatColumns(previous);
+        }
+
+        @Override
+        public void undo(Database db) {
+            db.replaceAttributeStats(schema, relation, previous);
+        }
+
+        @Override
+        public String toString() {
+            return "AttributeStatsUndo[" + schema + "." + relation + "]";
+        }
+    }
 }

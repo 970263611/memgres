@@ -55,6 +55,92 @@ class CatalogMetadataFunctions {
         return null;
     }
 
+    /**
+     * pg_get_statisticsobjdef_columns(oid) — the column names an extended statistics object
+     * covers, as name[]. psql 18's \d calls this alongside pg_get_statisticsobjdef_expressions;
+     * without it a describe command fails with 42883 even though the object exists.
+     */
+    private Object evalPgGetStatisticsObjDefColumns(FunctionCallExpr fn, RowContext ctx) {
+        if (fn.args().size() != 1) return NOT_HANDLED;
+        Object oidArg = executor.evalExpr(fn.args().get(0), ctx);
+        if (oidArg == null) return null;
+        ExtendedStatistic es = extendedStatByOid(((Number) oidArg).intValue());
+        return es == null ? null : new ArrayList<Object>(es.getColumns());
+    }
+
+    /**
+     * pg_get_statisticsobjdef_expressions(oid) — the deparsed expressions an extended statistics
+     * object covers. memgres statistics are column lists only and carry no expression, so the
+     * answer is an empty array rather than a missing function.
+     */
+    private Object evalPgGetStatisticsObjDefExpressions(FunctionCallExpr fn, RowContext ctx) {
+        if (fn.args().size() != 1) return NOT_HANDLED;
+        Object oidArg = executor.evalExpr(fn.args().get(0), ctx);
+        if (oidArg == null) return null;
+        return extendedStatByOid(((Number) oidArg).intValue()) == null ? null : new ArrayList<Object>();
+    }
+
+    /** The extended statistics object a catalog OID names, or null when it names none. */
+    private ExtendedStatistic extendedStatByOid(int wanted) {
+        for (ExtendedStatistic es : executor.database.getAllExtendedStatistics().values()) {
+            if (executor.getSystemCatalog().oid("stat:" + es.getName()) == wanted) return es;
+        }
+        return null;
+    }
+
+    /**
+     * pg_input_is_valid(value, type) — PostgreSQL 16+ diagnostic: true when the text is accepted
+     * by the named type's input function, false when it is rejected. Implemented by attempting the
+     * cast and treating an input-syntax / out-of-range failure as false. A genuinely unknown type
+     * is PostgreSQL's own error and is allowed through.
+     */
+    private Object evalPgInputIsValid(FunctionCallExpr fn, RowContext ctx) {
+        if (fn.args().size() < 2) return NOT_HANDLED;
+        Object value = executor.evalExpr(fn.args().get(0), ctx);
+        Object typeArg = executor.evalExpr(fn.args().get(1), ctx);
+        if (value == null || typeArg == null) return Boolean.TRUE;
+        String typeName = String.valueOf(typeArg).trim();
+        try {
+            executor.castEvaluator.applyCast(value, typeName);
+            return Boolean.TRUE;
+        } catch (RuntimeException e) {
+            return Boolean.FALSE;
+        }
+    }
+
+    /**
+     * pg_input_error_info(value, type) — the four fields of the error the type's input function
+     * raised (message, detail, hint, sql_error_code), or a row of NULLs when the input is valid.
+     * Returned as an Object[] row so both scalar and set-returning call sites can read it.
+     */
+    private Object evalPgInputErrorInfo(FunctionCallExpr fn, RowContext ctx) {
+        if (fn.args().size() < 2) return NOT_HANDLED;
+        Object value = executor.evalExpr(fn.args().get(0), ctx);
+        Object typeArg = executor.evalExpr(fn.args().get(1), ctx);
+        if (value == null || typeArg == null) return null;
+        String typeName = String.valueOf(typeArg).trim();
+        try {
+            executor.castEvaluator.applyCast(value, typeName);
+            return new Object[]{null, null, null, null};
+        } catch (RuntimeException e) {
+            return new Object[]{e.getMessage(), null, null, inputErrorSqlState(e)};
+        }
+    }
+
+    /**
+     * The SQLSTATE a failed input cast reports. PostgreSQL's input functions raise 22P02 for a
+     * malformed literal but a more specific class for other refusals (e.g. 22003 on overflow),
+     * so a MemgresException carries the state it was raised with and only an untyped failure
+     * falls back to 22P02.
+     */
+    static String inputErrorSqlState(Throwable failure) {
+        if (failure instanceof MemgresException) {
+            String state = ((MemgresException) failure).getSqlState();
+            if (state != null && !state.isEmpty()) return state;
+        }
+        return "22P02";
+    }
+
     /** Whether a built-in answers with a write-ahead log position. */
     static boolean answersWithAnLsn(String name) {
         return name != null && LSN_FUNCTIONS.contains(name);
@@ -211,6 +297,14 @@ class CatalogMetadataFunctions {
                 return evalPgGetIndexdef(fn, ctx);
             case "pg_get_statisticsobjdef":
                 return evalPgGetStatisticsObjDef(fn, ctx);
+            case "pg_get_statisticsobjdef_columns":
+                return evalPgGetStatisticsObjDefColumns(fn, ctx);
+            case "pg_get_statisticsobjdef_expressions":
+                return evalPgGetStatisticsObjDefExpressions(fn, ctx);
+            case "pg_input_is_valid":
+                return evalPgInputIsValid(fn, ctx);
+            case "pg_input_error_info":
+                return evalPgInputErrorInfo(fn, ctx);
             case "pg_get_function_arg_default": {
                 // The default the numbered argument takes, counting from one, or nothing when
                 // that argument has none — or when there is no such argument, or no such routine.
@@ -320,6 +414,22 @@ class CatalogMetadataFunctions {
             }
             case "pg_get_viewdef":
                 return evalPgGetViewdef(fn, ctx);
+            case "pg_relation_is_publishable": {
+                // psql uses this to decide whether a relation is worth describing for
+                // publication. memgres has no publications, but a relation that exists is
+                // publishable; a bogus OID answers NULL, as PostgreSQL does.
+                if (fn.args().isEmpty()) return null;
+                String[] rel = relationOfArg(fn.args().get(0), ctx);
+                if (rel == null) return null;
+                String kind = RelationNamespace.kindOf(executor.database, rel[0], rel[1]);
+                if (kind == null) return null;
+                // PostgreSQL only publishes tables, views, materialized views and foreign tables.
+                boolean publishable = RelationNamespace.TABLE.equals(kind)
+                        || RelationNamespace.VIEW.equals(kind)
+                        || RelationNamespace.MATVIEW.equals(kind)
+                        || RelationNamespace.FOREIGN_TABLE.equals(kind);
+                return publishable ? Boolean.TRUE : Boolean.FALSE;
+            }
             case "pg_relation_is_updatable": {
                 String[] rel = relationOfArg(fn.args().get(0), ctx);
                 if (rel == null) return 0;
@@ -441,6 +551,42 @@ class CatalogMetadataFunctions {
             }
             case "pg_encoding_to_char":
                 return "UTF8";
+            case "getdatabaseencoding": {
+                // PostgreSQL returns the server encoding as a name; memgres stores text as UTF8.
+                return "UTF8";
+            }
+            case "cashlarger":
+            case "cashsmaller": {
+                // max()/min() over money, and the two-argument forms PostgreSQL exposes.
+                if (fn.args().size() < 2) return null;
+                Object a0 = executor.evalExpr(fn.args().get(0), ctx);
+                Object a1 = executor.evalExpr(fn.args().get(1), ctx);
+                if (a0 == null) return a1;
+                if (a1 == null) return a0;
+                PgMoney m0 = a0 instanceof PgMoney ? (PgMoney) a0 : PgMoney.parse(String.valueOf(a0));
+                PgMoney m1 = a1 instanceof PgMoney ? (PgMoney) a1 : PgMoney.parse(String.valueOf(a1));
+                int cmp = m0.compareTo(m1);
+                boolean wantLarger = fn.name().equalsIgnoreCase("cashlarger");
+                return (wantLarger ? cmp >= 0 : cmp <= 0) ? m0 : m1;
+            }
+            case "cash_words": {
+                // PG's cash_words renders an amount of money in English words, e.g.
+                // 123.45 -> "One hundred twenty three dollars and zero cents".
+                if (fn.args().isEmpty()) return null;
+                Object moneyArg = executor.evalExpr(fn.args().get(0), ctx);
+                if (moneyArg == null) return null;
+                java.math.BigDecimal amount;
+                if (moneyArg instanceof PgMoney) {
+                    amount = ((PgMoney) moneyArg).getValue();
+                } else {
+                    try {
+                        amount = new java.math.BigDecimal(String.valueOf(moneyArg));
+                    } catch (NumberFormatException ex) {
+                        return null;
+                    }
+                }
+                return cashWords(amount);
+            }
             case "pg_char_to_encoding": {
                 // The number PostgreSQL gives an encoding, and -1 for a name it does not know.
                 if (fn.args().isEmpty()) return null;
@@ -621,6 +767,30 @@ class CatalogMetadataFunctions {
                     return null;
                 }
             }
+            case "to_regoper":
+            case "to_regoperator":
+            case "to_regcollation": {
+                // The to_reg* forms answer null where no object has the name, where naming the
+                // object with a cast would raise. Only a name that resolves reaches the cast.
+                if (fn.args().isEmpty()) return null;
+                Object arg = executor.evalExpr(fn.args().get(0), ctx);
+                if (arg == null) return null;
+                String target = "to_regoper".equals(name) ? "regoper"
+                        : "to_regoperator".equals(name) ? "regoperator" : "regcollation";
+                try {
+                    return executor.castEvaluator.applyCast(arg, target);
+                } catch (MemgresException missing) {
+                    return null;
+                }
+            }
+            case "pg_restore_relation_stats":
+                return evalRestoreRelationStats(fn, ctx);
+            case "pg_clear_relation_stats":
+                return evalClearRelationStats(fn, ctx);
+            case "pg_restore_attribute_stats":
+                return evalRestoreAttributeStats(fn, ctx);
+            case "pg_clear_attribute_stats":
+                return evalClearAttributeStats(fn, ctx);
             case "to_regtype":
                 return evalToRegtype(fn, ctx);
             case "pg_lsn_larger":
@@ -1728,6 +1898,402 @@ class CatalogMetadataFunctions {
         // to_regtype answers a regtype, not the name of one: a caller writing
         // to_regtype('text[]')::oid is asking the value for its OID, and text cannot answer.
         return new RegtypeValue(typeOidOfName(written), canonical);
+    }
+
+    /**
+     * Restore statistics on a relation. PostgreSQL takes name/value pairs and validates the
+     * names, the relation and the values before applying them. The four relation-level fields
+     * (relpages, reltuples, relallvisible, relallfrozen) are stored against the relation's OID
+     * key so pg_class reports them exactly as a pg_dump/pg_restore round trip requires.
+     */
+    private Object evalRestoreRelationStats(FunctionCallExpr fn, RowContext ctx) {
+        List<Object> args = new ArrayList<>();
+        for (Expression a : fn.args()) args.add(executor.evalExpr(a, ctx));
+        if (args.size() % 2 != 0) {
+            throw new MemgresException("variadic arguments must be name/value pairs", "22023");
+        }
+        String schema = null;
+        String relation = null;
+        boolean warned = false;
+        // slots: relpages, reltuples, relallvisible, relallfrozen
+        Object[] stats = new Object[4];
+        for (int i = 0; i < args.size(); i += 2) {
+            Object nameObj = args.get(i);
+            if (nameObj == null) {
+                throw new MemgresException("name at variadic position " + (i + 1) + " is null", "22023");
+            }
+            String pname = nameObj.toString();
+            Object value = args.get(i + 1);
+            if ("schemaname".equals(pname)) {
+                if (value == null) throw new MemgresException("argument \"schemaname\" must not be null", "22023");
+                schema = value.toString();
+            } else if ("relname".equals(pname)) {
+                if (value == null) throw new MemgresException("argument \"relname\" must not be null", "22023");
+                relation = value.toString();
+            } else if ("inherited".equals(pname)) {
+                if (value == null) throw new MemgresException("argument \"inherited\" must not be null", "22023");
+            } else if ("version".equals(pname)) {
+                // server-version guard; ignored
+            } else if ("relpages".equals(pname)) {
+                Integer parsed = parseStatInteger(value);
+                if (parsed == null && value != null) { warnType(pname, "integer", value); warned = true; }
+                else stats[0] = parsed;
+            } else if ("reltuples".equals(pname)) {
+                Float parsed = parseStatFloat(value);
+                if (parsed == null && value != null) { warnType(pname, "real", value); warned = true; }
+                else stats[1] = parsed;
+            } else if ("relallvisible".equals(pname)) {
+                Integer parsed = parseStatInteger(value);
+                if (parsed == null && value != null) { warnType(pname, "integer", value); warned = true; }
+                else stats[2] = parsed;
+            } else if ("relallfrozen".equals(pname)) {
+                Integer parsed = parseStatInteger(value);
+                if (parsed == null && value != null) { warnType(pname, "integer", value); warned = true; }
+                else stats[3] = parsed;
+            } else {
+                warn("unrecognized argument name: \"" + pname + "\"");
+                warned = true;
+            }
+        }
+        if (schema == null) throw new MemgresException("argument \"schemaname\" must not be null", "22023");
+        if (relation == null) throw new MemgresException("argument \"relname\" must not be null", "22023");
+        // The relation must exist; a statistics import naming a missing table is an error.
+        String qualified = schema + "." + relation;
+        if (executor.database == null || !relationExists(schema, relation)) {
+            throw new MemgresException("relation \"" + qualified + "\" does not exist", "42P01");
+        }
+        // PostgreSQL does not allow planner statistics on sequences or views to be changed.
+        if (executor.database.getSequence(schema, relation) != null) {
+            throw new MemgresException("cannot modify statistics for relation \"" + relation + "\"\n  Detail: This operation is not supported for sequences.", "0A000").suppressPosition();
+        }
+        if (executor.database.getView(schema, relation) != null) {
+            throw new MemgresException("cannot modify statistics for relation \"" + relation + "\"\n  Detail: This operation is not supported for views.", "0A000").suppressPosition();
+        }
+        // Statistics are catalog state: record the pre-call slots so ROLLBACK / ROLLBACK TO
+        // SAVEPOINT put back exactly what this call replaced.
+        executor.recordUndo(new Session.RelationStatsUndo(
+                schema, relation, executor.database.getRelationStats(schema, relation)));
+        executor.database.setRelationStats(schema, relation, stats);
+        return !warned;
+    }
+
+    /**
+     * A statistic's value as an integer, or null when the caller supplied no value or one the
+     * field's type cannot read. PostgreSQL warns on the latter and keeps the field unchanged, so
+     * null doubles as "not supplied" at the merge point; the caller decides which warning to emit.
+     */
+    private static Integer parseStatInteger(Object value) {
+        if (value == null) return null;
+        if (value instanceof Number) return ((Number) value).intValue();
+        try {
+            return Integer.valueOf(value.toString().trim());
+        } catch (NumberFormatException bad) {
+            return null;
+        }
+    }
+
+    /** The floating-point counterpart of {@link #parseStatInteger(Object)}. */
+    private static Float parseStatFloat(Object value) {
+        if (value == null) return null;
+        if (value instanceof Number) return ((Number) value).floatValue();
+        try {
+            return Float.valueOf(value.toString().trim());
+        } catch (NumberFormatException bad) {
+            return null;
+        }
+    }
+
+    private void warnType(String field, String expected, Object value) {
+        String actual = value == null ? "unknown" : value.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
+        String pgType = "text".equals(actual) ? "text" : "double precision";
+        warn("argument \"" + field + "\" has type " + pgType + ", expected type " + expected);
+    }
+
+    /** A relation is any of the objects pg_class lists: table, index, sequence or view. */
+    private boolean relationExists(String schema, String relation) {
+        Database db = executor.database;
+        if (db == null) return false;
+        Schema sch = db.getSchema(schema);
+        if (sch == null) return false;
+        if (sch.getTable(relation) != null) return true;
+        if (db.getSequence(schema, relation) != null) return true;
+        if (db.getView(schema, relation) != null) return true;
+        // An index lives in the same pg_class namespace; indexColumns keys are schema-qualified.
+        for (String idx : db.getIndexColumns().keySet()) {
+            String bare = Database.idxName(idx);
+            String idxSchema = Database.idxSchema(idx);
+            if (bare.equalsIgnoreCase(relation)
+                    && (idxSchema == null || idxSchema.equalsIgnoreCase(schema))) return true;
+        }
+        return false;
+    }
+
+    /** Clear statistics on a relation, dropping any restored values for it. */
+    private Object evalClearRelationStats(FunctionCallExpr fn, RowContext ctx) {
+        List<Object> args = new ArrayList<>();
+        for (Expression a : fn.args()) args.add(executor.evalExpr(a, ctx));
+        String schema = null;
+        String relation = null;
+        if (args.size() >= 1 && args.get(0) != null) schema = args.get(0).toString();
+        if (args.size() >= 2 && args.get(1) != null) relation = args.get(1).toString();
+        if (schema != null && relation != null && executor.database != null) {
+            executor.recordUndo(new Session.RelationStatsUndo(
+                    schema, relation, executor.database.getRelationStats(schema, relation)));
+            executor.database.clearRelationStats(schema, relation);
+        }
+        return null;
+    }
+
+    /**
+     * Restore per-column planner statistics. The 13 mutable pg_stats columns are collected from
+     * the name/value arguments and stored against schema.relation.attname; buildPgStats merges
+     * these over whatever ANALYZE gathered. Returns false when a warning made some fields be
+     * skipped, true when every supplied field was applied.
+     */
+    private Object evalRestoreAttributeStats(FunctionCallExpr fn, RowContext ctx) {
+        List<Object> args = new ArrayList<>();
+        for (Expression a : fn.args()) args.add(executor.evalExpr(a, ctx));
+        if (args.size() % 2 != 0) {
+            throw new MemgresException("variadic arguments must be name/value pairs", "22023");
+        }
+        String schema = null, relation = null, attname = null;
+        boolean inherited = false;
+        boolean hasInherited = false;
+        Integer attnum = null;
+        boolean warned = false;
+        // slots 0..12 map to pg_stats columns null_frac .. range_bounds_histogram
+        Object[] stats = new Object[13];
+        Object mcv = null, mcf = null;
+        boolean hasMcv = false, hasMcf = false;
+        for (int i = 0; i < args.size(); i += 2) {
+            Object nameObj = args.get(i);
+            if (nameObj == null) {
+                throw new MemgresException("name at variadic position " + (i + 1) + " is null", "22023");
+            }
+            String pname = nameObj.toString();
+            Object value = args.get(i + 1);
+            switch (pname) {
+                case "schemaname":
+                    if (value == null) throw new MemgresException("argument \"schemaname\" must not be null", "22023");
+                    schema = value.toString();
+                    break;
+                case "relname":
+                    if (value == null) throw new MemgresException("argument \"relname\" must not be null", "22023");
+                    relation = value.toString();
+                    break;
+                case "attname":
+                    if (value == null) throw new MemgresException("argument \"attname\" must not be null", "22023");
+                    attname = value.toString();
+                    break;
+                case "attnum":
+                    if (value != null) attnum = ((Number) value).intValue();
+                    break;
+                case "inherited":
+                    if (value == null) throw new MemgresException("argument \"inherited\" must not be null", "22023");
+                    hasInherited = true;
+                    inherited = executor.isTruthy(value);
+                    break;
+                case "version":
+                    break; // server-version guard; ignored
+                case "null_frac": stats[0] = parseStatFloat(value); break;
+                case "avg_width": stats[1] = parseStatInteger(value); break;
+                case "n_distinct": stats[2] = parseStatFloat(value); break;
+                case "most_common_vals": mcv = value; hasMcv = true; break;
+                case "most_common_freqs": mcf = value; hasMcf = true; break;
+                case "histogram_bounds":
+                    if (arrayHasNull(value)) { warn("argument \"" + pname + "\" array must not contain null values"); warned = true; }
+                    else stats[5] = arrayLiteralValue(value);
+                    break;
+                case "correlation": stats[6] = parseStatFloat(value); break;
+                case "most_common_elems": stats[7] = arrayLiteralValue(value); break;
+                case "most_common_elem_freqs": stats[8] = arrayLiteralValue(value); break;
+                case "elem_count_histogram":
+                    if (arrayHasNull(value)) { warn("argument \"" + pname + "\" array must not contain null values"); warned = true; }
+                    else stats[9] = arrayLiteralValue(value);
+                    break;
+                case "range_length_histogram": stats[10] = arrayLiteralValue(value); break;
+                case "range_empty_frac": stats[11] = parseStatFloat(value); break;
+                case "range_bounds_histogram": stats[12] = arrayLiteralValue(value); break;
+                default:
+                    warn("unrecognized argument name: \"" + pname + "\"");
+                    warned = true;
+                    break;
+            }
+        }
+        if (schema == null) throw new MemgresException("argument \"schemaname\" must not be null", "22023");
+        if (relation == null) throw new MemgresException("argument \"relname\" must not be null", "22023");
+        if (!hasInherited) throw new MemgresException("argument \"inherited\" must not be null", "22023");
+        if (attname == null && attnum == null) {
+            throw new MemgresException("must specify \"attname\" or \"attnum\"", "22023");
+        }
+        if (attname != null && attnum != null) {
+            throw new MemgresException("cannot specify both \"attname\" and \"attnum\"", "22023");
+        }
+        Schema sch = executor.database == null ? null : executor.database.getSchema(schema);
+        if (sch == null) throw new MemgresException("schema \"" + schema + "\" does not exist", "3F000");
+        if (!relationExists(schema, relation)) {
+            throw new MemgresException("relation \"" + schema + "." + relation + "\" does not exist", "42P01");
+        }
+        // Resolve the column, either by name or by 1-based attnum.
+        Table rel = sch.getTable(relation);
+        String resolvedAtt = attname;
+        if (attnum != null) {
+            if (rel == null || attnum < 1 || attnum > rel.getColumns().size()) {
+                throw new MemgresException("column " + attnum + " does not exist", "42703");
+            }
+            resolvedAtt = rel.getColumns().get(attnum - 1).getName();
+        } else {
+            if (rel == null || rel.getColumnIndex(resolvedAtt) < 0) {
+                throw new MemgresException("column \"" + resolvedAtt + "\" does not exist", "42703");
+            }
+        }
+        String bareAtt = resolvedAtt;
+        if (inherited) {
+            // Inherited stats live in a separate slot; keep them distinct by suffixing the key.
+            resolvedAtt = resolvedAtt + "\u0000inherited";
+        }
+        // most_common_vals / most_common_freqs must be supplied together, with the frequency
+        // array of real[] and values castable to the column type. A mismatch skips the pair but
+        // leaves the other fields of this call to be applied.
+        boolean pairOk = true;
+        if (hasMcv != hasMcf) {
+            String missing = hasMcv ? "most_common_freqs" : "most_common_vals";
+            String present = hasMcv ? "most_common_vals" : "most_common_freqs";
+            warn("argument \"" + missing + "\" must be specified when argument \"" + present + "\" is specified");
+            warned = true;
+            pairOk = false;
+        } else if (hasMcv) {
+            if (!isRealArray(mcf)) {
+                warn("argument \"most_common_freqs\" has type double precision[], expected type real[]");
+                warn("argument \"most_common_freqs\" must be specified when argument \"most_common_vals\" is specified");
+                warned = true;
+                pairOk = false;
+            } else if (rel != null && !valuesCastToColumn(mcv, rel, bareAtt)) {
+                warn("invalid input syntax for type " + columnTypeName(rel, bareAtt));
+                warned = true;
+                pairOk = false;
+            }
+        }
+        if (hasMcv && hasMcf && pairOk) {
+            stats[3] = arrayLiteralValue(mcv);
+            stats[4] = arrayLiteralValue(mcf);
+        }
+        executor.recordUndo(new Session.AttributeStatsUndo(
+                schema, relation, executor.database.getAttributeStats(schema, relation)));
+        executor.database.setAttributeStats(schema, relation, resolvedAtt, stats);
+        return !warned;
+    }
+
+    /** Clear restored statistics for one column (or all columns when attname is null). */
+    private Object evalClearAttributeStats(FunctionCallExpr fn, RowContext ctx) {
+        List<Object> args = new ArrayList<>();
+        for (Expression a : fn.args()) args.add(executor.evalExpr(a, ctx));
+        String schema = args.size() >= 1 && args.get(0) != null ? args.get(0).toString() : null;
+        String relation = args.size() >= 2 && args.get(1) != null ? args.get(1).toString() : null;
+        String attname = args.size() >= 3 && args.get(2) != null ? args.get(2).toString() : null;
+        if (schema != null && relation != null && executor.database != null) {
+            executor.recordUndo(new Session.AttributeStatsUndo(
+                    schema, relation, executor.database.getAttributeStats(schema, relation)));
+            executor.database.clearAttributeStats(schema, relation, attname);
+        }
+        return null;
+    }
+
+    private void warn(String message) {
+        if (executor.session != null) executor.session.addNotice("WARNING", "22023", message, null);
+    }
+
+    /** Render a restored array in the literal form pg_stats reports ({@code {a,b,c}}). */
+    private static Object arrayLiteralValue(Object value) {
+        if (value == null) return null;
+        // A values array arrives as a PgArray/list/string; render it in pg_stats' literal form.
+        if (value instanceof List) return ColumnStatistics.arrayLiteral((List<?>) value);
+        return value.toString();
+    }
+
+    /** Whether an array argument carries a null element, which these MCV-style slots reject. */
+    private static boolean arrayHasNull(Object value) {
+        if (value == null) return false;
+        if (value instanceof List) {
+            for (Object e : (List<?>) value) if (e == null || "NULL".equalsIgnoreCase(String.valueOf(e))) return true;
+            return false;
+        }
+        String s = value.toString();
+        return s.contains("NULL") || s.contains(",,") || s.startsWith("{,") || s.endsWith(",}");
+    }
+
+    /**
+     * Whether a frequency array is real[] rather than double precision[]. The two arrive with
+     * distinct Java element types, which is the reliable distinction; an array that arrives as a
+     * literal is parsed so its element type can be read the same way, instead of guessing from the
+     * presence of an exponent in its spelling.
+     */
+    private static boolean isRealArray(Object value) {
+        if (value == null) return true;
+        if (value instanceof List) {
+            for (Object e : (List<?>) value) {
+                if (e instanceof Double) return false;
+            }
+            return true;
+        }
+        // A literal array is parsed into String elements, so read their spelling the way the
+        // input function would: an exponent or more than float precision means double precision.
+        List<?> literals = parseArrayLiteral(value);
+        if (literals == null) return true;
+        for (Object e : literals) {
+            String s = String.valueOf(e).trim();
+            if (s.indexOf('E') >= 0 || s.indexOf('e') >= 0) return false;
+            try {
+                if (Math.abs(Double.parseDouble(s)) > Float.MAX_VALUE) return false;
+            } catch (NumberFormatException ignored) {
+                // Not a number at all; the cast check on the values array will report it.
+            }
+        }
+        return true;
+    }
+
+    /** Whether every non-null common value can be cast to the column's type. */
+    private static boolean valuesCastToColumn(Object value, Table rel, String att) {
+        int idx = rel.getColumnIndex(att);
+        if (idx < 0) return true;
+        DataType type = rel.getColumns().get(idx).getType();
+        boolean integral = type == DataType.INTEGER || type == DataType.SMALLINT
+                || type == DataType.BIGINT || type == DataType.OID;
+        if (!integral) return true;
+        List<?> vals = value instanceof List ? (List<?>) value : parseArrayLiteral(value);
+        if (vals == null) return true;
+        for (Object v : vals) {
+            if (v == null || "NULL".equalsIgnoreCase(String.valueOf(v))) continue;
+            try {
+                Long.parseLong(String.valueOf(v).trim());
+            } catch (NumberFormatException bad) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Split a literal array's spelling into its elements, or null when it is not an array. */
+    private static List<?> parseArrayLiteral(Object value) {
+        if (value == null) return null;
+        String s = value.toString().trim();
+        if (s.length() < 2 || s.charAt(0) != '{') return null;
+        String inner = s.substring(1, s.length() - 1);
+        if (inner.isEmpty()) return java.util.Collections.emptyList();
+        List<String> parts = new ArrayList<>();
+        for (String p : inner.split(",")) parts.add(p.trim());
+        return parts;
+    }
+
+    /** The PostgreSQL name of a column's type, used in the cast error a bad MCV value raises. */
+    private static String columnTypeName(Table rel, String att) {
+        int idx = rel.getColumnIndex(att);
+        if (idx < 0) return "text";
+        DataType t = rel.getColumns().get(idx).getType();
+        if (t == DataType.INTEGER) return "integer";
+        if (t == DataType.SMALLINT) return "smallint";
+        if (t == DataType.BIGINT) return "bigint";
+        return DataType.canonicalName(t.name());
     }
 
     /** The OID of a type named as written, or 0 when nothing here carries one. */
@@ -3574,5 +4140,80 @@ class CatalogMetadataFunctions {
             default:
                 return false;
         }
+    }
+
+    /** English words for 0..19 and the tens, matching PostgreSQL's append_num_word table. */
+    private static final String[] CASH_SMALL = {
+            "zero", "one", "two", "three", "four", "five", "six", "seven",
+            "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+            "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+            "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"
+    };
+
+    /** Port of PostgreSQL's append_num_word() from src/backend/utils/adt/cash.c. */
+    private static void appendCashNumWord(StringBuilder out, long value) {
+        long tu = value % 100;
+        if (value <= 20) {
+            out.append(CASH_SMALL[(int) value]);
+            return;
+        }
+        if (tu == 0) {
+            out.append(CASH_SMALL[(int) (value / 100)]).append(" hundred");
+            return;
+        }
+        if (value > 99) {
+            if (value % 10 == 0 && tu > 10) {
+                out.append(CASH_SMALL[(int) (value / 100)]).append(" hundred ")
+                        .append(CASH_SMALL[(int) (tu / 10 + 18)]);
+            } else if (tu < 20) {
+                out.append(CASH_SMALL[(int) (value / 100)]).append(" hundred and ")
+                        .append(CASH_SMALL[(int) tu]);
+            } else {
+                out.append(CASH_SMALL[(int) (value / 100)]).append(" hundred ")
+                        .append(CASH_SMALL[(int) (tu / 10 + 18)]).append(' ')
+                        .append(CASH_SMALL[(int) (tu % 10)]);
+            }
+        } else {
+            if (value % 10 == 0 && tu > 10) {
+                out.append(CASH_SMALL[(int) (tu / 10 + 18)]);
+            } else if (tu < 20) {
+                out.append(CASH_SMALL[(int) tu]);
+            } else {
+                out.append(CASH_SMALL[(int) (tu / 10 + 18)]).append(' ')
+                        .append(CASH_SMALL[(int) (tu % 10)]);
+            }
+        }
+    }
+
+    /** Port of PostgreSQL's cash_words() from src/backend/utils/adt/cash.c. */
+    private static String cashWords(java.math.BigDecimal amount) {
+        long cents = amount.movePointRight(2).longValue();
+        StringBuilder out = new StringBuilder();
+        if (cents < 0) {
+            cents = -cents;
+            out.append("minus ");
+        }
+        long dollars = cents / 100;
+        long m0 = cents % 100;
+        long m1 = (cents / 100) % 1000;
+        long m2 = (cents / 100000) % 1000;
+        long m3 = (cents / 100000000) % 1000;
+        long m4 = (cents / 100000000000L) % 1000;
+        long m5 = (cents / 100000000000000L) % 1000;
+        long m6 = (cents / 100000000000000000L) % 1000;
+        if (m6 != 0) { appendCashNumWord(out, m6); out.append(" quadrillion "); }
+        if (m5 != 0) { appendCashNumWord(out, m5); out.append(" trillion "); }
+        if (m4 != 0) { appendCashNumWord(out, m4); out.append(" billion "); }
+        if (m3 != 0) { appendCashNumWord(out, m3); out.append(" million "); }
+        if (m2 != 0) { appendCashNumWord(out, m2); out.append(" thousand "); }
+        if (m1 != 0) appendCashNumWord(out, m1);
+        if (dollars == 0) out.append("zero");
+        out.append(dollars == 1 ? " dollar and " : " dollars and ");
+        appendCashNumWord(out, m0);
+        out.append(m0 == 1 ? " cent" : " cents");
+        if (out.length() > 0) {
+            out.setCharAt(0, Character.toUpperCase(out.charAt(0)));
+        }
+        return out.toString();
     }
 }

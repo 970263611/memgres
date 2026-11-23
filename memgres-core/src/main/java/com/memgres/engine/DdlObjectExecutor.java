@@ -5258,6 +5258,10 @@ class DdlObjectExecutor {
                         }
                     }
                 }
+                // Restore the schema's planner statistics on rollback along with its relations:
+                // removeSchemaObjects clears them from a database-wide map, which DropSchemaUndo
+                // does not otherwise put back.
+                executor.recordUndo(new Session.SchemaStatsUndo(executor.database, schemaName));
                 executor.database.removeSchemaObjects(schemaName);
                 // PostgreSQL says what CASCADE took with the schema, as it does for every other
                 // drop -- a script that meant to remove one schema has no other way of learning
@@ -5275,6 +5279,7 @@ class DdlObjectExecutor {
             executor.database.removeDefaultAclsInSchema(stmt.name());
             executor.database.removeObjectOwner("schema:" + stmt.name());
             executor.database.removeSchema(stmt.name());
+            executor.identity().namespaceDropped(stmt.name());
             executor.database.removeObjectOwner("schema:" + stmt.name());
             // A rolled-back DROP SCHEMA never happened, so the schema comes back holding
             // everything it held: PostgreSQL rolls a catalogue change back whole, and without this

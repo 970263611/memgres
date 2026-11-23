@@ -21,6 +21,14 @@ import java.util.List;
  */
 final class SubscriptAssign {
 
+    /** PostgreSQL's MaxArraySize: MaxAllocSize / sizeof(Datum). Writing past it is a 54000. */
+    private static final long MAX_ARRAY_ELEMENTS = 134217727L;
+
+    private static MemgresException arrayTooLarge() {
+        return new MemgresException(
+                "array size exceeds the maximum allowed (" + MAX_ARRAY_ELEMENTS + ")", "54000");
+    }
+
     private final AstExecutor executor;
 
     SubscriptAssign(AstExecutor executor) {
@@ -105,23 +113,23 @@ final class SubscriptAssign {
             List<Object> updated = new ArrayList<Object>(array);
             List<Object> level = updated;
             for (int d = 0; d < indexes.length - 1; d++) {
-                int offset = indexes[d] - array.lowerBound(d + 1);
+                long offset = (long) indexes[d] - array.lowerBound(d + 1);
                 if (offset < 0 || offset >= level.size()) {
                     throw new MemgresException("array subscript out of range", "2202E");
                 }
-                Object inner = level.get(offset);
+                Object inner = level.get((int) offset);
                 if (!(inner instanceof List<?>)) {
                     throw new MemgresException("array subscript out of range", "2202E");
                 }
                 List<Object> copy = new ArrayList<Object>((List<?>) inner);
-                level.set(offset, copy);
+                level.set((int) offset, copy);
                 level = copy;
             }
-            int last = indexes[indexes.length - 1] - array.lowerBound(indexes.length);
+            long last = (long) indexes[indexes.length - 1] - array.lowerBound(indexes.length);
             if (last < 0 || last >= level.size()) {
                 throw new MemgresException("array subscript out of range", "2202E");
             }
-            level.set(last, element);
+            level.set((int) last, element);
             return array.resized(updated);
         }
 
@@ -130,15 +138,20 @@ final class SubscriptAssign {
         int index = indexes[0];
         if (index < lower) {
             // Writing before the start moves the start: the gap between is filled with nulls.
+            // Compute the resulting size in a long first: index - lower overflowed int here,
+            // and the null-filling loop tried to allocate two billion entries before it noticed.
+            long gap = (long) lower - index;
+            if (gap + elements.size() > MAX_ARRAY_ELEMENTS) throw arrayTooLarge();
             List<Object> grown = new ArrayList<Object>();
             grown.add(element);
-            for (int i = index + 1; i < lower; i++) grown.add(null);
+            for (long i = 1; i < gap; i++) grown.add(null);
             grown.addAll(elements);
             return PgArray.of(grown, new int[]{index}, array.elementType());
         }
-        int offset = index - lower;
+        long offset = (long) index - lower;
+        if (offset + 1 > MAX_ARRAY_ELEMENTS) throw arrayTooLarge();
         while (elements.size() <= offset) elements.add(null);
-        elements.set(offset, element);
+        elements.set((int) offset, element);
         return PgArray.of(elements, new int[]{lower}, array.elementType());
     }
 
@@ -159,20 +172,23 @@ final class SubscriptAssign {
         if (source == null) {
             throw new MemgresException("source array too small", "2202E");
         }
-        int wanted = to - from + 1;
+        long wanted = (long) to - from + 1;
+        if (wanted > MAX_ARRAY_ELEMENTS) throw arrayTooLarge();
         if (source.size() < wanted) {
             throw new MemgresException("source array too small", "2202E");
         }
         List<Object> elements = new ArrayList<Object>(array);
-        int newLower = Math.min(lower, from);
+        int newLower = (int) Math.min((long) lower, (long) from);
         if (newLower < lower) {
+            long pad = (long) lower - newLower;
+            if (pad + elements.size() > MAX_ARRAY_ELEMENTS) throw arrayTooLarge();
             List<Object> grown = new ArrayList<Object>();
-            for (int i = newLower; i < lower; i++) grown.add(null);
+            for (long i = 0; i < pad; i++) grown.add(null);
             grown.addAll(elements);
             elements = grown;
         }
-        for (int i = 0; i < wanted; i++) {
-            int offset = from + i - newLower;
+        for (int i = 0; i < (int) wanted; i++) {
+            int offset = (int) ((long) from + i - newLower);
             while (elements.size() <= offset) elements.add(null);
             Object element = source.get(i);
             elements.set(offset, elementType == null ? element

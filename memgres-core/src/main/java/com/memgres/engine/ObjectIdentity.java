@@ -345,6 +345,18 @@ final class ObjectIdentity {
     }
 
     /**
+     * A schema has been dropped: retire its namespace OID. Any future reference to the dropped
+     * name still gets a fresh OID through {@link #oid}, but the old number no longer names it —
+     * the same rule a dropped relation follows. Without this a DROP/CREATE of the same schema
+     * hands out two different OIDs to catalog rows that still carry the old name, leaving a
+     * namespace reference pg_dump cannot resolve.
+     */
+    void namespaceDropped(String name) {
+        String key = "ns:" + name;
+        if (oidMap.remove(key) != null) mutations.incrementAndGet();
+    }
+
+    /**
      * Retire the OID of every relation key that no longer names anything. Called after a statement
      * that drops relations — including the ones a CASCADE takes down without naming them, and the
      * whole contents of a dropped schema. Each key is checked against the live database on its

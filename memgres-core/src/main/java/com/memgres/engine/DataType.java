@@ -435,6 +435,22 @@ public enum DataType {
     }
 
     /** The interval field qualifiers SQL defines, spelled the way information_schema reports them. */
+    /**
+     * Type names with no function behind them: writing one in call form (regoper('||/')) is a
+     * cast, not a call. Shared by the parser and the function evaluator so both agree on which
+     * names take the cast path; adding a reg* type here is all a new one needs.
+     */
+    private static final java.util.Set<String> COERCION_ONLY_TYPE_NAMES = new java.util.HashSet<>(
+            java.util.Arrays.asList(
+                    "regnamespace", "regconfig", "regdictionary", "regoperator", "regoper",
+                    "regrole", "regprocedure", "regcollation", "pg_lsn", "tid", "jsonpath",
+                    "xid", "cid", "aclitem", "pg_snapshot", "txid_snapshot", "cstring", "unknown"));
+
+    /** Whether a name with one argument is a cast to a coercion-only type rather than a call. */
+    public static boolean isCoercionOnlyTypeName(String name) {
+        return COERCION_ONLY_TYPE_NAMES.contains(name);
+    }
+
     private static final java.util.Set<String> INTERVAL_QUALIFIERS = new java.util.HashSet<>(
             java.util.Arrays.asList("year", "month", "day", "hour", "minute", "second",
                     "year to month", "day to hour", "day to minute", "day to second",

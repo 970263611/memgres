@@ -1552,7 +1552,8 @@ class StringFunctions {
                 }
                 return Long.toHexString(executor.toLong(arg));
             }
-            case "normalize": {
+            case "normalize":
+            case "is_normalized": {
                 Object arg = executor.evalExpr(fn.args().get(0), ctx);
                 if (arg == null) return null;
                 String form = "NFC";
@@ -1572,7 +1573,11 @@ class StringFunctions {
                 if (!NORMALIZATION_FORMS.contains(form)) {
                     throw new MemgresException("invalid normalization form: " + form.toLowerCase(java.util.Locale.ROOT), "22023");
                 }
-                return java.text.Normalizer.normalize(arg.toString(), java.text.Normalizer.Form.valueOf(form));
+                java.text.Normalizer.Form nf = java.text.Normalizer.Form.valueOf(form);
+                if ("is_normalized".equals(name)) {
+                    return java.text.Normalizer.isNormalized(arg.toString(), nf);
+                }
+                return java.text.Normalizer.normalize(arg.toString(), nf);
             }
             case "unistr": {
                 Object arg = executor.evalExpr(fn.args().get(0), ctx);

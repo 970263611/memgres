@@ -8,27 +8,72 @@ import java.util.Locale;
 
 /**
  * Wrapper for PostgreSQL money type values.
- * Stores the underlying value as a BigDecimal with scale 2 (cents precision).
- * PG money range: -92233720368547758.08 to +92233720368547758.07 (int64 cents).
+ *
+ * PostgreSQL stores money as an int64 count of the smallest currency unit
+ * (cents when lc_monetary is C, which is what the regression suite assumes).
+ * Keeping the same representation is what makes the arithmetic agree with
+ * cash.c: integer division truncates toward zero, float division rounds with
+ * rint (round-half-to-even), and overflow is an int64 range failure. Carrying
+ * a BigDecimal of dollars instead lost the low cent on wide integers and made
+ * 878.08/11 answer 79.83 where PostgreSQL answers 79.82.
  */
 public class PgMoney implements Comparable<PgMoney> {
 
-    // PG stores money as int64 cents
-    private static final BigDecimal MAX_MONEY = new BigDecimal("92233720368547758.07");
-    private static final BigDecimal MIN_MONEY = new BigDecimal("-92233720368547758.08");
+    // FLOAT8_FITS_IN_INT64 from PG's cash.c: the upper bound is 2^63, which is
+    // exactly representable as a double, while the lower bound is -2^63.
+    private static final double INT64_HI = 9223372036854775808.0;
+    private static final double INT64_LO = -9223372036854775808.0;
 
-    private final BigDecimal value;
+    /** lc_monetary=C has two decimal places; the stored cents are dollars scaled by this. */
+    private static final int CENTS_SCALE = 2;
+    private static final BigDecimal CENTS_PER_DOLLAR = BigDecimal.valueOf(100);
 
-    public PgMoney(BigDecimal value) {
-        BigDecimal scaled = value.setScale(2, RoundingMode.HALF_UP);
-        if (scaled.compareTo(MAX_MONEY) > 0 || scaled.compareTo(MIN_MONEY) < 0) {
-            throw new MemgresException("value \"" + value.toPlainString() + "\" is out of range for type money", "22003");
-        }
-        this.value = scaled;
+    private final long cents;
+
+    /** Construct directly from an int64 cent count (the result of money arithmetic). */
+    public PgMoney(long cents) {
+        this.cents = cents;
     }
 
+    /**
+     * Construct from a dollar amount, rounding to whole cents the way cash_in
+     * does: a discarded third decimal digit of 5 or more rounds away from zero.
+     */
+    public PgMoney(BigDecimal value) {
+        this.cents = dollarsToCents(value);
+    }
+
+    private static long dollarsToCents(BigDecimal dollars) {
+        BigDecimal scaled;
+        try {
+            scaled = dollars.multiply(CENTS_PER_DOLLAR).setScale(0, RoundingMode.HALF_UP);
+        } catch (NumberFormatException e) {
+            throw inputOutOfRange(dollars);
+        }
+        try {
+            return scaled.longValueExact();
+        } catch (ArithmeticException e) {
+            throw inputOutOfRange(dollars);
+        }
+    }
+
+    private static MemgresException inputOutOfRange(BigDecimal value) {
+        return new MemgresException(
+                "value \"" + value.toPlainString() + "\" is out of range for type money", "22003");
+    }
+
+    private static MemgresException moneyOutOfRange() {
+        return new MemgresException("money out of range", "22003");
+    }
+
+    /** The dollar value, kept for callers that consume a BigDecimal (cash_words, casts). */
     public BigDecimal getValue() {
-        return value;
+        return BigDecimal.valueOf(cents, CENTS_SCALE);
+    }
+
+    /** The underlying int64 cent count. */
+    public long getCents() {
+        return cents;
     }
 
     /** Parse money from string with PG-compatible formats. */
@@ -65,40 +110,105 @@ public class PgMoney implements Comparable<PgMoney> {
         }
     }
 
+    // ---- Arithmetic with the exact semantics of PostgreSQL's cash.c ----
+
+    /** money + money, overflowing the int64 cent count with PG's error. */
     public PgMoney add(PgMoney other) {
-        return new PgMoney(value.add(other.value));
+        try {
+            return new PgMoney(Math.addExact(cents, other.cents));
+        } catch (ArithmeticException e) {
+            throw moneyOutOfRange();
+        }
     }
 
+    /** money - money, overflowing the int64 cent count with PG's error. */
     public PgMoney subtract(PgMoney other) {
-        return new PgMoney(value.subtract(other.value));
+        try {
+            return new PgMoney(Math.subtractExact(cents, other.cents));
+        } catch (ArithmeticException e) {
+            throw moneyOutOfRange();
+        }
     }
 
-    public PgMoney multiply(Number factor) {
-        return new PgMoney(value.multiply(BigDecimal.valueOf(factor.doubleValue())));
+    /** Unary minus; the most negative money value has no positive counterpart. */
+    public PgMoney negate() {
+        try {
+            return new PgMoney(Math.negateExact(cents));
+        } catch (ArithmeticException e) {
+            throw moneyOutOfRange();
+        }
+    }
+
+    /**
+     * money * integer: PG's cash_mul_int64 is a checked int64 multiply of the
+     * cent counts. No rounding is involved.
+     */
+    public PgMoney multiplyByInteger(long factor) {
+        try {
+            return new PgMoney(Math.multiplyExact(cents, factor));
+        } catch (ArithmeticException e) {
+            throw moneyOutOfRange();
+        }
+    }
+
+    /**
+     * money * float: PG's cash_mul_float8 does rint(cents * f) and rejects NaN
+     * and anything outside the int64 range with "money out of range".
+     */
+    public PgMoney multiplyByFloat(double factor) {
+        double res = Math.rint((double) cents * factor);
+        if (!(res >= INT64_LO && res < INT64_HI)) throw moneyOutOfRange();
+        return new PgMoney((long) res);
+    }
+
+    /**
+     * money / integer: PG's cash_div_int64 is plain integer division of the
+     * cent counts, which truncates toward zero. This is the difference between
+     * 878.08/11 = 79.82 (integer) and 79.83 (float).
+     */
+    public PgMoney divideByInteger(long divisor) {
+        if (divisor == 0) throw new MemgresException("division by zero", "22012");
+        return new PgMoney(cents / divisor);
+    }
+
+    /**
+     * money / float: PG's cash_div_float8 does rint(cents / f) with the same
+     * range and NaN checks as multiplication. A zero float divisor yields an
+     * infinity (or NaN for 0/0) and therefore "money out of range", not the
+     * division-by-zero SQLSTATE that an integer divisor gets.
+     */
+    public PgMoney divideByFloat(double divisor) {
+        double res = Math.rint((double) cents / divisor);
+        if (!(res >= INT64_LO && res < INT64_HI)) throw moneyOutOfRange();
+        return new PgMoney((long) res);
     }
 
     /** money / money → float8 (PG behavior). */
     public double divideByMoney(PgMoney other) {
-        if (other.value.signum() == 0) {
+        if (other.cents == 0) {
             throw new MemgresException("division by zero", "22012");
         }
-        return value.doubleValue() / other.value.doubleValue();
+        return (double) cents / (double) other.cents;
     }
 
-    /** money / numeric → money. */
+    /** Kept for older callers; dispatches by the factor's runtime type. */
+    public PgMoney multiply(Number factor) {
+        if (NumericLimits.isIntegral(factor)) return multiplyByInteger(factor.longValue());
+        return multiplyByFloat(factor.doubleValue());
+    }
+
+    /** Kept for older callers; dispatches by the divisor's runtime type. */
     public PgMoney divideByNumber(Number divisor) {
-        if (divisor.doubleValue() == 0) {
-            throw new MemgresException("division by zero", "22012");
-        }
-        return new PgMoney(value.divide(BigDecimal.valueOf(divisor.doubleValue()), 2, RoundingMode.HALF_UP));
+        if (NumericLimits.isIntegral(divisor)) return divideByInteger(divisor.longValue());
+        return divideByFloat(divisor.doubleValue());
     }
 
     /** Returns the money-formatted string with '$' prefix and thousands separators. */
     @Override
     public String toString() {
         DecimalFormat df = new DecimalFormat("#,##0.00", DecimalFormatSymbols.getInstance(Locale.US));
-        String formatted = df.format(value.abs());
-        if (value.signum() < 0) {
+        String formatted = df.format(getValue().abs());
+        if (cents < 0) {
             return "-$" + formatted;
         }
         return "$" + formatted;
@@ -108,16 +218,16 @@ public class PgMoney implements Comparable<PgMoney> {
     public boolean equals(Object o) {
         if (this == o) return true;
         if (!(o instanceof PgMoney)) return false;
-        return value.compareTo(((PgMoney) o).value) == 0;
+        return cents == ((PgMoney) o).cents;
     }
 
     @Override
     public int hashCode() {
-        return value.stripTrailingZeros().hashCode();
+        return Long.hashCode(cents);
     }
 
     @Override
     public int compareTo(PgMoney other) {
-        return value.compareTo(other.value);
+        return Long.compare(cents, other.cents);
     }
 }

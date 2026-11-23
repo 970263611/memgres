@@ -25,7 +25,9 @@ public class MacaddrValue implements Comparable<MacaddrValue> {
      */
     public static MacaddrValue parse(String input) {
         byte[] bytes = MacaddrGrouping.read(input, "macaddr", 12, new int[][]{
-                {12}, {2, 2, 2, 2, 2, 2}, {6, 6}, {4, 4, 4}});
+                {12}, {2, 2, 2, 2, 2, 2}, {6, 6}, {4, 4, 4}},
+                // macaddr scans octets with %x and accepts one-digit bytes; macaddr8 uses %2x.
+                true);
         if (bytes == null) {
             throw new MemgresException(
                     "invalid input syntax for type macaddr: \"" + input + "\"", "22P02");

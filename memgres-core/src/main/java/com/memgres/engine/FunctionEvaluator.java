@@ -330,7 +330,10 @@ class FunctionEvaluator {
         }
         // A type name written like a call of one argument is a cast, not a call: numrange(NULL) is
         // CAST(NULL AS numrange), which PostgreSQL runs and no pg_proc row of that name describes.
-        if (fn.args().size() == 1 && DataType.fromPgName(name) != null) return;
+        // reg* display types and the other coercion-only names live outside DataType, but they
+        // are cast targets too (regoper('||/')), so they bypass arity checking the same way.
+        if (fn.args().size() == 1
+                && (DataType.fromPgName(name) != null || DataType.isCoercionOnlyTypeName(name))) return;
         if (!BuiltinFunctionSignatures.recordsSignature(name)) return;
         if (BuiltinFunctionSignatures.acceptsArity(name, fn.args().size())) return;
         throw new MemgresException("function " + fn.name() + "(" + argTypeNames(fn, ctx)
@@ -414,11 +417,6 @@ class FunctionEvaluator {
      * Type names PostgreSQL keeps that memgres reads through a cast without carrying a
      * {@link DataType} for them, so {@link DataType#fromPgName} cannot be what recognises them.
      */
-    private static final Set<String> EXTRA_COERCIBLE_TYPE_NAMES = Cols.setOf(
-            "regnamespace", "regconfig", "regdictionary", "regoperator", "regoper", "regrole",
-            "regprocedure", "regcollation", "pg_lsn", "tid", "jsonpath", "xid", "cid",
-            "aclitem", "pg_snapshot", "txid_snapshot", "cstring", "unknown");
-
     /**
      * The pseudo-types whose name is not a coercion PostgreSQL will perform. A polymorphic
      * placeholder stands for a type rather than being one, and an anonymous composite has no
@@ -464,7 +462,7 @@ class FunctionEvaluator {
                     || executor.database.getCustomEnum(bare) != null)) {
             return bare;
         }
-        if (EXTRA_COERCIBLE_TYPE_NAMES.contains(bare)) return bare;
+        if (DataType.isCoercionOnlyTypeName(bare)) return bare;
         return DataType.fromPgName(bare) != null ? bare : null;
     }
 

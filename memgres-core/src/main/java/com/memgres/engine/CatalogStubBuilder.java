@@ -1625,7 +1625,47 @@ class CatalogStubBuilder {
                 });
             }
         }
+        overlayRestoredAttributeStats(table);
         return table;
+    }
+
+    /** Column offset of the first restored statistic in a pg_stats row (after the four keys). */
+    private static final int PG_STATS_FIRST_VALUE = 4;
+    private static final String INHERITED_SUFFIX = "\u0000inherited";
+
+    /**
+     * Add the per-column statistics written by pg_restore_attribute_stats(). They overlay what
+     * ANALYZE gathered and add rows for columns that were never analyzed: the 13 restored slots
+     * map to pg_stats columns 4..16. PostgreSQL's pg_statistic defaults the scalar slots to zero
+     * when a restore never named them, so an unrestored null_frac/avg_width/n_distinct shows zero
+     * here as it does on the server; correlation and range_empty_frac stay null.
+     */
+    private void overlayRestoredAttributeStats(Table table) {
+        int prefixLen = "rel:".length();
+        for (Map.Entry<String, Map<String, Object[]>> rel : database.getAllAttributeStats().entrySet()) {
+            String oidKey = rel.getKey(); // rel:schema.name
+            int dot = oidKey.indexOf('.', prefixLen);
+            if (dot < 0) continue;
+            String schemaName = oidKey.substring(prefixLen, dot);
+            String tableName = oidKey.substring(dot + 1);
+            for (Map.Entry<String, Object[]> colEntry : rel.getValue().entrySet()) {
+                String att = colEntry.getKey();
+                boolean inherited = att.endsWith(INHERITED_SUFFIX);
+                String attname = inherited ? att.substring(0, att.length() - INHERITED_SUFFIX.length()) : att;
+                Object[] s = colEntry.getValue();
+                Object[] row = new Object[PG_STATS_FIRST_VALUE + s.length];
+                row[0] = schemaName;
+                row[1] = tableName;
+                row[2] = attname;
+                row[3] = inherited;
+                for (int i = 0; i < s.length; i++) row[PG_STATS_FIRST_VALUE + i] = s[i];
+                // Restore defaults the scalar slots to zero; only array slots stay null.
+                if (row[4] == null) row[4] = 0.0f;   // null_frac
+                if (row[5] == null) row[5] = 0;       // avg_width
+                if (row[6] == null) row[6] = 0.0f;   // n_distinct
+                table.insertRow(row);
+            }
+        }
     }
 
     Table buildPgStatsExt() {

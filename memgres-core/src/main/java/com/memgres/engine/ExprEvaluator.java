@@ -1590,7 +1590,7 @@ class ExprEvaluator {
                 if (val instanceof Float) return -((Float) val);
                 // Negating an interval flips every field, not just the leading one
                 if (val instanceof PgInterval) return ((PgInterval) val).negate();
-                if (val instanceof PgMoney) return new PgMoney(((PgMoney) val).getValue().negate());
+                if (val instanceof PgMoney) return ((PgMoney) val).negate();
                 return val;
             }
             case POSITIVE:
@@ -3236,6 +3236,13 @@ class ExprEvaluator {
             java.math.BigDecimal result = bdOp != null ? bdOp.apply(l, r) : java.math.BigDecimal.valueOf(doubleOp.apply(l.doubleValue(), r.doubleValue()));
             return new PgMoney(result);
         }
+        // NaN and the infinities have no BigDecimal form: memgres carries them as Doubles, and
+        // new BigDecimal(toString(Infinity)) throws NumberFormatException. Any arithmetic with a
+        // special operand yields a special result under PG's rules, so dispatch through doubles
+        // (which carry NaN/Infinity correctly) before the BigDecimal path can try to convert one.
+        if (NumericLimits.isSpecial(left) || NumericLimits.isSpecial(right)) {
+            return doubleOp.apply(toDouble(left), toDouble(right));
+        }
         // BigDecimal arithmetic, preserve precision
         if (left instanceof java.math.BigDecimal || right instanceof java.math.BigDecimal) {
             java.math.BigDecimal l = TypeCoercion.toBigDecimal(left);
@@ -4664,6 +4671,16 @@ class ExprEvaluator {
                     || name.equals("string_agg") || name.equals("regexp_replace")) return DataType.TEXT;
             // pg_typeof answers with a type, and PostgreSQL declares it as one
             if (name.equals("pg_typeof")) return DataType.REGTYPE;
+            // PG16+ input-validation diagnostics. Without these the boolean is encoded as text
+            // and psql prints "true" where PostgreSQL prints "t".
+            if (name.equals("pg_input_is_valid")) return DataType.BOOLEAN;
+            if (name.equals("pg_input_error_info")) return DataType.RECORD;
+            if (name.equals("pg_relation_is_publishable")) return DataType.BOOLEAN;
+            // psql 18's \d reads the column/expression arrays of extended statistics.
+            if (name.equals("pg_get_statisticsobjdef_columns")
+                    || name.equals("pg_get_statisticsobjdef_expressions")) {
+                return DataType.TEXT_ARRAY;
+            }
             if (name.equals("now") || name.equals("current_timestamp")
                     || name.equals("statement_timestamp") || name.equals("clock_timestamp")
                     || name.equals("transaction_timestamp")) return DataType.TIMESTAMPTZ;
@@ -4782,7 +4799,8 @@ class ExprEvaluator {
             if (name.equals("to_tsvector") || name.equals("strip") || name.equals("setweight")
                     || name.equals("ts_delete") || name.equals("ts_filter")
                     || name.equals("array_to_tsvector") || name.equals("json_to_tsvector")
-                    || name.equals("jsonb_to_tsvector") || name.equals("tsvector_concat")) {
+                    || name.equals("jsonb_to_tsvector") || name.equals("tsvector_concat")
+                    || name.equals("tsvectorin")) {
                 return DataType.TSVECTOR;
             }
             if (name.equals("to_tsquery") || name.equals("plainto_tsquery")

@@ -262,6 +262,23 @@ class CastEvaluator {
         return oid == 10 ? executor.database.bootstrapRoleName() : null;
     }
 
+    /**
+     * The name of a collation an OID stands for, or null when no catalog row carries it.
+     *
+     * <p>The collations PostgreSQL pins use their own fixed numbers, which are written into
+     * pg_collation directly and hold no {@code collation:} key in the OID map; the imported and
+     * user-defined ones are minted under such a key. Reading the name back is what makes
+     * {@code 950::oid::regcollation} print C, the way a regclass prints its relation's name.
+     */
+    private String collationNameForOid(int oid) {
+        String pinned = CatalogTypeSystemBuilder.pinnedCollationName(oid);
+        if (pinned != null) return pinned;
+        String key = executor.systemCatalog.keyForOid(oid);
+        String prefix = CatalogTypeSystemBuilder.COLLATION_OID_PREFIX;
+        if (key != null && key.startsWith(prefix)) return key.substring(prefix.length());
+        return null;
+    }
+
     /** Maps PG OIDs to their canonical type names (used by ::regtype casts). */
     private static final Map<Integer, String> OID_TO_TYPE;
 
@@ -497,7 +514,7 @@ class CastEvaluator {
     /** The types whose value memgres keeps exactly as it was written; see {@link #applyCast}. */
     private static final java.util.Set<String> KEPT_AS_WRITTEN =
             new java.util.HashSet<>(java.util.Arrays.asList(
-                    "regcollation", "aclitem", "pg_snapshot", "txid_snapshot",
+                    "aclitem", "pg_snapshot", "txid_snapshot",
                     "cstring", "unknown"));
 
     /** Whether a type of this name was declared here, in which case it is not PostgreSQL's. */
@@ -923,6 +940,9 @@ class CastEvaluator {
                 if (val instanceof RegnamespaceValue) {
                     return ((RegnamespaceValue) val).name();
                 }
+                if (val instanceof RegcollationValue) {
+                    return ((RegcollationValue) val).name();
+                }
                 // For OffsetDateTime, apply session timezone conversion (PG behavior for timestamptz::text)
                 if (val instanceof java.time.OffsetDateTime && executor.session != null) {
                     java.time.OffsetDateTime odt = (java.time.OffsetDateTime) val;
@@ -1321,6 +1341,63 @@ class CastEvaluator {
                 if (val instanceof Macaddr8Value) return val;
                 if (val instanceof MacaddrValue) return ((MacaddrValue) val).toMacaddr8();
                 return Macaddr8Value.parse(val.toString());
+            }
+            case "regcollation": {
+                // A collation is an OID alias like a role or a namespace: it prints as its name
+                // but carries the number for comparisons and for ::oid. Kept as bare text, the
+                // name could not give up an OID, so 'C'::regcollation::oid failed to read C.
+                if (val instanceof RegcollationValue) return val;
+                if (val instanceof Number) {
+                    int collOid = ((Number) val).intValue();
+                    String named = collationNameForOid(collOid);
+                    return new RegcollationValue(collOid,
+                            named != null ? named : String.valueOf(collOid));
+                }
+                String written = val.toString().trim();
+                // A number written as text is an OID, not a collation called "10".
+                try {
+                    int asOid = Integer.parseInt(written);
+                    String named = collationNameForOid(asOid);
+                    return new RegcollationValue(asOid, named != null ? named : written);
+                } catch (NumberFormatException notANumber) {
+                    // A name, then, and it has to be one the server knows.
+                }
+                // A qualified name names the catalog's collation, though only the one in the
+                // current schema is printable without its prefix. The pinned collations live in
+                // pg_catalog; a user-defined one lives in the schema that declared it. What the
+                // value prints keeps the spelling the caller wrote -- PG prints "POSIX" with its
+                // quotes, having dropped a pg_catalog qualifier -- while the lookup strips both.
+                String display = written;
+                int dot = display.lastIndexOf('.');
+                if (dot > 0) {
+                    String qualifier = display.substring(0, dot);
+                    // pg_catalog is derived rather than held in the schema map, and is the one
+                    // a qualified collation name in practice carries.
+                    if (!"pg_catalog".equalsIgnoreCase(qualifier)
+                            && executor.database.getSchema(qualifier) == null) {
+                        // A qualified name whose schema is absent is no collation at all, and
+                        // the regcollation input function reports it as an undefined object
+                        // (42704) rather than the invalid-schema name a bare DDL would give.
+                        throw new MemgresException(
+                                "collation \"" + written + "\" for encoding \"UTF8\" does not exist",
+                                "42704");
+                    }
+                    display = display.substring(dot + 1);
+                }
+                String bare = display.startsWith("\"") && display.endsWith("\"")
+                        && display.length() > 1
+                        ? display.substring(1, display.length() - 1) : display;
+                // Resolve against the OID map the catalog was built from, never by minting a
+                // new key: a hyphenated or quoted name keeps its case there, and allocating a
+                // lowercased key left one collation answering to two different OIDs.
+                int collOid = CatalogTypeSystemBuilder.collationOid(
+                        executor.database, executor.systemCatalog, bare);
+                if (collOid == 0) {
+                    throw new MemgresException(
+                            "collation \"" + bare + "\" for encoding \"UTF8\" does not exist",
+                            "42704");
+                }
+                return new RegcollationValue(collOid, display);
             }
             case "regrole": {
                 // A role has an OID like anything else in the catalogs, and reading one back has
@@ -1791,6 +1868,7 @@ class CastEvaluator {
                 if (val instanceof RegtypeValue) return ((RegtypeValue) val).oid();
                 if (val instanceof RegnamespaceValue) return ((RegnamespaceValue) val).oid();
                 if (val instanceof RegroleValue) return ((RegroleValue) val).oid();
+                if (val instanceof RegcollationValue) return ((RegcollationValue) val).oid();
                 return readOid(val);
             }
             case "regnamespace": {

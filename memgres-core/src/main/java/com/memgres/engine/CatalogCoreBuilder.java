@@ -514,6 +514,23 @@ class CatalogCoreBuilder {
         return (double) rowsWithPartitions(t);
     }
 
+    // Slots of the Object[] Database keeps for a relation's restored statistics.
+    private static final int REL_PAGES = 0;
+    private static final int REL_TUPLES = 1;
+    private static final int REL_ALLVISIBLE = 2;
+    private static final int REL_ALLFROZEN = 3;
+
+    /**
+     * The relation-level statistics slot for a pg_class row, or the caller's default when no
+     * pg_restore_relation_stats() call supplied it. Keyed by the same "rel:schema.name" OID key
+     * pg_class uses.
+     */
+    private Object restoredStat(String schemaName, String relName, int slot, Object fallback) {
+        Object[] stats = database.getRelationStats(schemaName, relName);
+        if (stats != null && slot < stats.length && stats[slot] != null) return stats[slot];
+        return fallback;
+    }
+
     private static int rowsWithPartitions(Table t) {
         int total = t.getRows().size();
         List<Table> partitions = t.getPartitions();
@@ -740,7 +757,11 @@ class CatalogCoreBuilder {
                         "p".equals(relkind) ? 0 : 2,               // relam (heap=2)
                         tblOid,          // relfilenode
                         0,               // reltablespace
-                        0, analysedRowCount(schemaEntry.getKey(), t), 0, 0, toastOid, // relpages, reltuples (-1 = never analysed), relallvisible, relallfrozen, reltoastrelid
+                        restoredStat(schemaEntry.getKey(), t.getName(), REL_PAGES,
+                                t.getPartitionStrategy() != null ? -1 : 0),
+                        restoredStat(schemaEntry.getKey(), t.getName(), REL_TUPLES, analysedRowCount(schemaEntry.getKey(), t)),
+                        restoredStat(schemaEntry.getKey(), t.getName(), REL_ALLVISIBLE, 0),
+                        restoredStat(schemaEntry.getKey(), t.getName(), REL_ALLFROZEN, 0), toastOid, // relpages, reltuples (-1 = never analysed), relallvisible, relallfrozen, reltoastrelid
                         hasIdx, false, relPersistence(schemaEntry.getKey(), t.isUnlogged()), relkind, // relhasindex, relisshared, relpersistence, relkind
                         (short) t.getAttributeCount(), checkCount, // relnatts, relchecks
                         // relhassubclass: a partitioned table or an inheritance parent has
@@ -784,7 +805,8 @@ class CatalogCoreBuilder {
                     vOid, vd.name(), oids.oid("ns:" + vSchema),
                     rowTypeOid(vSchema, vd.name()), 0, viewOwnerOid,
                     vd.materialized() ? 2 : 0, vOid, 0,
-                    0, 0.0, 0, 0, 0,
+                    restoredStat(vSchema, vd.name(), REL_PAGES, 0), restoredStat(vSchema, vd.name(), REL_TUPLES, 0.0),
+                    restoredStat(vSchema, vd.name(), REL_ALLVISIBLE, 0), restoredStat(vSchema, vd.name(), REL_ALLFROZEN, 0), 0,
                     vd.materialized() && anyIndexOn(vSchema, vd.name()),
                     false, relPersistence(vSchema, false), vd.materialized() ? "m" : "v",
                     (short) (vd.cachedColumns() != null ? vd.cachedColumns().size() : 0), (short) 0,
@@ -807,7 +829,8 @@ class CatalogCoreBuilder {
             table.insertRow(new Object[]{
                     sOid, seqName, oids.oid("ns:" + explSeqSchema),
                     0, 0, seqOwnerOid, 0, sOid, 0,
-                    1, 1.0, 0, 0, 0,
+                    restoredStat(explSeqSchema, seqName, REL_PAGES, 1), restoredStat(explSeqSchema, seqName, REL_TUPLES, 1.0),
+                    restoredStat(explSeqSchema, seqName, REL_ALLVISIBLE, 0), restoredStat(explSeqSchema, seqName, REL_ALLFROZEN, 0), 0,
                     false, false, relPersistence(explSeqSchema, explSeq.isUnlogged()), "S",
                     (short) 3, (short) 0,   // sequences have 3 columns (last_value, log_cnt, is_called)
                     false, false, false, false, false,
@@ -894,7 +917,8 @@ class CatalogCoreBuilder {
             table.insertRow(new Object[]{
                     idxOid, indexName, oids.oid("ns:" + indexSchema),
                     0, 0, 10, relamOid, idxOid, 0,  // relam from access method
-                    1, 0.0, 0, 0, 0,
+                    restoredStat(indexSchema, indexName, REL_PAGES, 1), restoredStat(indexSchema, indexName, REL_TUPLES, 0.0),
+                    restoredStat(indexSchema, indexName, REL_ALLVISIBLE, 0), restoredStat(indexSchema, indexName, REL_ALLFROZEN, 0), 0,
                     false, false, "p", idxRelkind,
                     idxNatts, (short) 0,
                     false, false, false, false, false,
@@ -917,7 +941,10 @@ class CatalogCoreBuilder {
                         table.insertRow(new Object[]{
                                 ciOid, sc.getName(), oids.oid("ns:" + schemaEntry.getKey()),
                                 0, 0, 10, 403, ciOid, 0,
-                                1, 0.0, 0, 0, 0,
+                                restoredStat(schemaEntry.getKey(), sc.getName(), REL_PAGES, 1),
+                                restoredStat(schemaEntry.getKey(), sc.getName(), REL_TUPLES, 0.0),
+                                restoredStat(schemaEntry.getKey(), sc.getName(), REL_ALLVISIBLE, 0),
+                                restoredStat(schemaEntry.getKey(), sc.getName(), REL_ALLFROZEN, 0), 0,
                                 false, false, "p", ciRelkind,
                                 ciNatts, (short) 0,
                                 false, false, false, false, false,
@@ -1170,7 +1197,9 @@ class CatalogCoreBuilder {
             // COLLATE "C" pointed at a number no row answers to.
             int pinned = CatalogTypeSystemBuilder.pinnedCollationOid(c.getCollation());
             if (pinned != 0) return pinned;
-            return oids.oid("collation:" + c.getCollation().toLowerCase(java.util.Locale.ROOT));
+            // A named collation keeps the OID its pg_collation row was minted under; asking the
+            // catalog to allocate a fresh key here pointed a column at a number no row answers.
+            return CatalogTypeSystemBuilder.collationOid(database, oids, c.getCollation());
         }
         if (!isCollatable(c)) return 0;
         // name is the type the catalogue's own names are held as, and it sorts by C rather than
@@ -2306,6 +2335,11 @@ class CatalogCoreBuilder {
         table.insertRow(new Object[]{oids.oid("ns:information_schema"), "information_schema", 10, 1, null});
         table.insertRow(new Object[]{oids.oid("ns:pg_toast"), "pg_toast", 10, 1, null});
 
+        Set<String> listed = new HashSet<>();
+        listed.add("pg_catalog");
+        listed.add("information_schema");
+        listed.add("pg_toast");
+
         for (String schemaName : database.getSchemas().keySet()) {
             int ownerOid = CatalogHelper.resolveOwnerOid(database, oids, "schema:" + schemaName);
             String aclText = AclItems.text("SCHEMA",
@@ -2314,6 +2348,23 @@ class CatalogCoreBuilder {
                     AclItems.grantsOn(database, "SCHEMA", schemaName),
                     database.aclGranteeOrder("SCHEMA", schemaName));
             table.insertRow(new Object[]{oids.oid("ns:" + schemaName), schemaName, ownerOid, 1, aclText});
+            listed.add(schemaName);
+        }
+
+        // A namespace OID, once handed out, can outlive a DROP SCHEMA: dependent catalog rows
+        // still name it, and a builder that reads its schema from a retained registry writes that
+        // OID into a namespace column. pg_namespace is rebuilt from the live schemas only, so
+        // such an OID had no row here and pg_dump failed with "schema with OID n does not exist"
+        // while resolving those rows. Include every OID that was ever issued for an "ns:" key so
+        // every namespace reference can be resolved; the extra rows are empty schemas and cost
+        // a dump nothing.
+        for (Map.Entry<String, Integer> entry : oids.getOidMap().entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith("ns:")) continue;
+            String schemaName = key.substring("ns:".length());
+            if (listed.contains(schemaName)) continue;
+            table.insertRow(new Object[]{entry.getValue(), schemaName, 10, 1, null});
+            listed.add(schemaName);
         }
         return table;
     }
@@ -3197,7 +3248,7 @@ class CatalogCoreBuilder {
      */
     /** The function names pg_proc already carries, lower-cased, so a name is registered once. */
     private static Set<String> existingProcNames(Table table) {
-        Set<String> names = new HashSet<String>();
+        Set<String> names = new HashSet<>();
         for (Object[] existing : table.getRows()) {
             if (existing.length > 1 && existing[1] != null) {
                 names.add(existing[1].toString().toLowerCase(java.util.Locale.ROOT));

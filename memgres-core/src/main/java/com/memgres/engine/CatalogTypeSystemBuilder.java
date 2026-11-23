@@ -62,9 +62,9 @@ class CatalogTypeSystemBuilder {
         // ICU-provider collations. PG spells an ICU locale with a hyphen — en-US, not en_US —
         // and that spelling is what a client passes back to COLLATE. These are imported from the
         // host at initdb rather than pinned, so their OIDs are not fixed and are minted here.
-        table.insertRow(new Object[]{ oids.oid("collation:und-x-icu"), "und-x-icu", pgCatalogNs, 10, "i", true, -1, "und", null, null, null, javaColl, 1 });
-        table.insertRow(new Object[]{ oids.oid("collation:en-US-x-icu"), "en-US-x-icu", pgCatalogNs, 10, "i", true, -1, "en-US", null, null, null, javaColl, 1 });
-        table.insertRow(new Object[]{ oids.oid("collation:en-x-icu"), "en-x-icu", pgCatalogNs, 10, "i", true, -1, "en", null, null, null, javaColl, 1 });
+        table.insertRow(new Object[]{ oids.oid(COLLATION_OID_PREFIX + "und-x-icu"), "und-x-icu", pgCatalogNs, 10, "i", true, -1, "und", null, null, null, javaColl, 1 });
+        table.insertRow(new Object[]{ oids.oid(COLLATION_OID_PREFIX + "en-US-x-icu"), "en-US-x-icu", pgCatalogNs, 10, "i", true, -1, "en-US", null, null, null, javaColl, 1 });
+        table.insertRow(new Object[]{ oids.oid(COLLATION_OID_PREFIX + "en-x-icu"), "en-x-icu", pgCatalogNs, 10, "i", true, -1, "en", null, null, null, javaColl, 1 });
         // There is deliberately no en_US row. PostgreSQL imports one on a host whose locale list
         // has it, but as a libc collation at that locale's own encoding — never as an ICU
         // collation at UTF8, which is what memgres used to claim. A row nothing on the real
@@ -81,7 +81,7 @@ class CatalogTypeSystemBuilder {
             // database encoding", find the row under the wrong arm.
             int encoding = "i".equals(coll.provider) ? -1 : 6;
             table.insertRow(new Object[]{
-                    oids.oid("collation:" + coll.name), coll.name, publicNs, 10, coll.provider,
+                    oids.oid(COLLATION_OID_PREFIX + coll.name), coll.name, publicNs, 10, coll.provider,
                     coll.deterministic, encoding, coll.locale, null,
                     coll.lcCollate != null ? coll.lcCollate : coll.locale,
                     coll.lcCtype != null ? coll.lcCtype : coll.locale,
@@ -257,28 +257,77 @@ class CatalogTypeSystemBuilder {
         return new RegprocValue(oids.oid("proc:" + name), name);
     }
 
+    /** Prefix every collation is keyed by in the OID map, as pg_collation's rows mint them. */
+    static final String COLLATION_OID_PREFIX = "collation:";
+
     /**
-     * The number PostgreSQL pins one of the collations it ships to, or 0 for a collation it
-     * imports or a reader created.
+     * Resolve a written collation name to the OID its pg_collation row carries, or 0 when no
+     * such collation exists.
      *
-     * <p>The rows below carry these numbers, and anything else pointing at a collation has to
-     * carry the same one: minted separately, a column declared {@code COLLATE "C"} pointed at a
-     * number no row in pg_collation answers to, so looking its collation up found nothing.
+     * <p>The catalog mints ICU and user collations under {@code collation:<name>} with the
+     * spelling the row holds, which for a quoted or hyphenated name keeps its case. Looking up
+     * a lowercased key here minted a second OID for the same collation and left two names in the
+     * map pointing at different numbers, so the map is read rather than asked to allocate.
      */
+    static int collationOid(Database database, OidSupplier oids, String name) {
+        if (name == null || name.isEmpty()) return 0;
+        int pinned = pinnedCollationOid(name);
+        if (pinned != 0) return pinned;
+        String bare = name.startsWith("\"") && name.endsWith("\"") && name.length() > 1
+                ? name.substring(1, name.length() - 1) : name;
+        Integer mapped = oids.getOidMap().get(COLLATION_OID_PREFIX + bare);
+        if (mapped != null) return mapped;
+        // A user collation is kept by its lowercased name, but the catalog row is minted with
+        // the declared spelling; try the stored form before giving up.
+        mapped = oids.getOidMap().get(COLLATION_OID_PREFIX + bare.toLowerCase(java.util.Locale.ROOT));
+        return mapped != null ? mapped : 0;
+    }
+
+    /**
+     * The collations PostgreSQL pins to fixed OIDs, in the order pg_collation lists them.
+     *
+     * <p>One table serves both directions: pg_collation's rows are written from it, a column
+     * declared {@code COLLATE "C"} resolves through it, and a regcollation reads an OID back
+     * to a name with it. Holding the numbers in more than one place let the three views drift.
+     */
+    private static final java.util.Map<String, Integer> PINNED_COLLATIONS;
+
+    static {
+        PINNED_COLLATIONS = new java.util.LinkedHashMap<>();
+        PINNED_COLLATIONS.put("default", 100);
+        PINNED_COLLATIONS.put("C", 950);
+        PINNED_COLLATIONS.put("POSIX", 951);
+        PINNED_COLLATIONS.put("ucs_basic", 962);
+        PINNED_COLLATIONS.put("pg_c_utf8", 811);
+        PINNED_COLLATIONS.put("pg_unicode_fast", 6411);
+        PINNED_COLLATIONS.put("unicode", 963);
+    }
+
+    /** The OID PostgreSQL pins a shipped collation to, or 0 for an imported or user-defined one. */
     static int pinnedCollationOid(String name) {
         if (name == null) return 0;
         String bare = name.trim();
         if (bare.startsWith("\"") && bare.endsWith("\"") && bare.length() > 1) {
             bare = bare.substring(1, bare.length() - 1);
         }
-        if ("default".equalsIgnoreCase(bare)) return 100;
-        if ("C".equalsIgnoreCase(bare)) return 950;
-        if ("POSIX".equalsIgnoreCase(bare)) return 951;
-        if ("ucs_basic".equalsIgnoreCase(bare)) return 962;
-        if ("pg_c_utf8".equalsIgnoreCase(bare)) return 811;
-        if ("pg_unicode_fast".equalsIgnoreCase(bare)) return 6411;
-        if ("unicode".equalsIgnoreCase(bare)) return 963;
+        // The pinned names answer case-insensitively, so the table is walked rather than looked
+        // up by key; keeping their spellings in a second table let the two drift apart.
+        for (java.util.Map.Entry<String, Integer> e : PINNED_COLLATIONS.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(bare)) return e.getValue();
+        }
         return 0;
+    }
+
+    /**
+     * The name of a collation PostgreSQL pins to a fixed OID, or null for one it imports or that
+     * a reader created. The reverse of {@link #pinnedCollationOid(String)}, used when a numeric
+     * OID is read back as a regcollation and no OID-map key names it.
+     */
+    static String pinnedCollationName(int oid) {
+        for (java.util.Map.Entry<String, Integer> e : PINNED_COLLATIONS.entrySet()) {
+            if (e.getValue() == oid) return e.getKey();
+        }
+        return null;
     }
 
     Table buildPgOperator() {

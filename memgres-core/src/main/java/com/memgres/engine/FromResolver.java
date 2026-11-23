@@ -2506,12 +2506,58 @@ class FromResolver {
     }
 
     /**
+     * Whether nothing between FROM and a LIMIT reorders or reduces the rows, so that stopping the
+     * per-row LATERAL work early cannot change which rows the LIMIT selects.
+     */
+    private boolean settlesRowsBeforeAbove(SelectStmt q) {
+        if (q.offset() != null || q.distinct() || holdsAny(q.distinctOn())) return false;
+        if (holdsAny(q.orderBy()) || holdsAny(q.groupBy()) || holdsAny(q.groupingSets())) return false;
+        if (q.having() != null || holdsAny(q.windowDefs())) return false;
+        if (holdsAny(q.withClauses()) || q.lockClause() != null) return false;
+        return true;
+    }
+
+    /**
+     * Whether the only LATERAL item in this FROM clause is the last one. A LIMIT may stop the
+     * per-row work early only when no later item still has rows to contribute.
+     */
+    private boolean itemIdxIsLastLateral(List<SelectStmt.FromItem> fromItems) {
+        int last = -1;
+        for (int i = 0; i < fromItems.size(); i++) {
+            SelectStmt.FromItem item = fromItems.get(i);
+            if (FromJoinExecutor.holdsLateralItem(item)) last = i;
+        }
+        return last >= 0 && last == fromItems.size() - 1;
+    }
+
+    /**
      * Process FROM items sequentially when LATERAL subqueries are present.
      */
     private List<RowContext> resolveFromClauseWithLateral(List<SelectStmt.FromItem> fromItems, Expression where) {
         List<RowContext> accumulated = null;
         List<Expression> wherePredicates = where != null ? flattenAndPredicates(where) : Cols.listOf();
         Set<Integer> appliedPredicates = new HashSet<>();
+
+        // A literal LIMIT on a plain scan-order query lets the per-row LATERAL work stop as soon
+        // as enough joined rows have been collected. Without this, a correlated aggregate runs the
+        // subquery for every outer row even though the query asks for only a handful. The pushdown
+        // is taken only when nothing between FROM and LIMIT reorders or reduces the rows, and the
+        // LATERAL item must be the last FROM item so no later item needs the dropped rows.
+        int pushdownLimit = -1;
+        if (qualifyingQuery != null && where == null
+                && itemIdxIsLastLateral(fromItems)
+                && qualifyingQuery.limit() != null
+                && settlesRowsBeforeAbove(qualifyingQuery)) {
+            try {
+                Object lim = executor.evalExpr(qualifyingQuery.limit(), null);
+                if (lim instanceof Number) {
+                    long n = ((Number) lim).longValue();
+                    if (n >= 0 && n <= Integer.MAX_VALUE) pushdownLimit = (int) n;
+                }
+            } catch (RuntimeException notAConstant) {
+                // A non-constant LIMIT cannot be read before the rows exist.
+            }
+        }
 
         for (int itemIdx = 0; itemIdx < fromItems.size(); itemIdx++) {
             SelectStmt.FromItem fromItem = fromItems.get(itemIdx);
@@ -2531,6 +2577,9 @@ class FromResolver {
                 String[] settled = null;
                 boolean readWhole = false;
                 for (RowContext leftCtx : accumulated) {
+                    // Stop once the literal LIMIT is satisfied: every further outer row would run
+                    // the correlated subquery for rows the query will never return.
+                    if (pushdownLimit >= 0 && newAccumulated.size() >= pushdownLimit) break;
                     // An item PostgreSQL keeps apart is run once per row of the relation beside it,
                     // and only for the rows that relation's own scan kept, so it is not run at all
                     // for a row the query has already discarded.

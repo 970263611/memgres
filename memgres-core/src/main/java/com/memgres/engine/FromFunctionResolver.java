@@ -234,6 +234,8 @@ class FromFunctionResolver {
             return resolvePgGetKeywords(alias, colAliases);
         if (fname.equals("pg_identify_object") || fname.equals("pg_catalog.pg_identify_object"))
             return resolvePgIdentifyObject(alias, colAliases, evalArgs);
+        if (fname.equals("pg_input_error_info") || fname.equals("pg_catalog.pg_input_error_info"))
+            return resolvePgInputErrorInfo(alias, colAliases, evalArgs);
         if (fname.equals("pg_options_to_table") || fname.equals("pg_catalog.pg_options_to_table"))
             return resolvePgOptionsToTable(alias, colAliases, evalArgs);
         if (fname.equals("aclexplode") || fname.equals("pg_catalog.aclexplode"))
@@ -532,7 +534,12 @@ class FromFunctionResolver {
             virtualTable.replaceAllRows(rows);
             return contexts;
         }
-        // Numeric overload: a fractional bound or step must not be truncated to bigint
+        // Numeric overload: a fractional bound or step must not be truncated to bigint.
+        // NaN and infinity are numeric values but not series bounds: PostgreSQL names
+        // the offending argument rather than letting a BigDecimal conversion throw.
+        NumericLimits.rejectSeriesBound("start value", evalArgs.get(0));
+        NumericLimits.rejectSeriesBound("stop value", evalArgs.get(1));
+        NumericLimits.rejectSeriesBound("step size", stepObj);
         if (evalArgs.get(0) instanceof java.math.BigDecimal
                 || evalArgs.get(1) instanceof java.math.BigDecimal
                 || stepObj instanceof java.math.BigDecimal) {
@@ -1389,6 +1396,39 @@ class FromFunctionResolver {
             virtualTable.insertRow(row);
             contexts.add(new RowContext(virtualTable, alias, row));
         }
+        return contexts;
+    }
+
+    // ---- pg_input_error_info ----
+
+    /**
+     * The four fields a type's input function reports about a bad literal. Kept as a real FROM
+     * item with named columns so {@code SELECT message FROM pg_input_error_info(...)} resolves.
+     */
+    private List<RowContext> resolvePgInputErrorInfo(String alias, List<String> colAliases,
+                                                      List<Object> evalArgs) {
+        String[] names = {"message", "detail", "hint", "sql_error_code"};
+        List<Column> cols = new ArrayList<>();
+        for (int i = 0; i < names.length; i++) {
+            String named = (colAliases != null && colAliases.size() > i)
+                    ? colAliases.get(i) : names[i];
+            cols.add(new Column(named, DataType.TEXT, true, false, null));
+        }
+        Table virtualTable = new Table(alias != null ? alias : "pg_input_error_info", cols);
+        Object value = evalArgs.size() > 0 ? evalArgs.get(0) : null;
+        Object typeArg = evalArgs.size() > 1 ? evalArgs.get(1) : null;
+        Object[] row = new Object[]{null, null, null, null};
+        if (value != null && typeArg != null) {
+            try {
+                executor.castEvaluator.applyCast(value, String.valueOf(typeArg).trim());
+            } catch (RuntimeException e) {
+                row = new Object[]{e.getMessage(), null, null,
+                        CatalogMetadataFunctions.inputErrorSqlState(e)};
+            }
+        }
+        virtualTable.insertRow(row);
+        List<RowContext> contexts = new ArrayList<>();
+        contexts.add(new RowContext(virtualTable, alias, row));
         return contexts;
     }
 

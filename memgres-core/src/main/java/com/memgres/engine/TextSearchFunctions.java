@@ -280,6 +280,7 @@ class TextSearchFunctions {
             "to_tsquery", "to_tsvector", "ts_debug", "ts_delete", "ts_filter", "ts_headline",
             "ts_lexize", "ts_parse", "ts_rank", "ts_rank_cd", "ts_rewrite", "ts_stat",
             "ts_token_type", "tsquery_phrase", "tsvector_to_array", "websearch_to_tsquery",
+            "tsvectorin", "tsvectorout",
             "json_to_tsvector", "jsonb_to_tsvector",
             "ts_match_vq", "ts_match_qv", "ts_match_tq", "ts_match_tt",
             "tsvector_cmp", "tsquery_cmp", "tsquery_not", "tsquery_and", "tsquery_or",
@@ -306,6 +307,16 @@ class TextSearchFunctions {
 
     private Object eval(String name, List<Object> argv, FunctionCallExpr fn, RowContext ctx) {
         switch (name) {
+            case "tsvectorin": {
+                // The text input function parses the tsvector literal form ('a':1 'b':2).
+                TsVector parsed = TsVector.parseLiteral(String.valueOf(argv.get(0)));
+                return parsed != null ? parsed : TsVector.empty();
+            }
+            case "tsvectorout": {
+                // The text output function is the canonical literal spelling of the vector.
+                Object v = argv.get(0);
+                return v instanceof TsVector ? v.toString() : String.valueOf(v);
+            }
             case "__tsquery_not__": {
                 Object operand = argv.get(0);
                 if (operand == null) return null;
@@ -568,7 +579,7 @@ class TextSearchFunctions {
                     Object lexArr = argv.get(2);
                     List<String> filterLexemes = new ArrayList<>();
                     if (lexArr instanceof List<?>) {
-                        for (Object o : (List<?>) lexArr) filterLexemes.add(o.toString());
+                        for (Object o : (List<?>) lexArr) if (o != null) filterLexemes.add(o.toString());
                     } else if (lexArr instanceof String) {
                         String s = (String) lexArr;
                         if (s.startsWith("{") && s.endsWith("}")) {
@@ -587,7 +598,7 @@ class TextSearchFunctions {
                 TsVector vec = vecObj instanceof TsVector ? ((TsVector) vecObj) : toTsVector(vecObj.toString());
                 List<String> deleteList = new ArrayList<>();
                 if (toDelete instanceof List<?>) {
-                    for (Object o : (List<?>) toDelete) deleteList.add(o.toString());
+                    for (Object o : (List<?>) toDelete) if (o != null) deleteList.add(o.toString());
                 } else if (toDelete instanceof String) {
                     String s = (String) toDelete;
                     if (s.startsWith("{") && s.endsWith("}")) {
@@ -607,6 +618,7 @@ class TextSearchFunctions {
                 Set<Character> filterWeights = new HashSet<>();
                 if (weightsObj instanceof List<?>) {
                     for (Object o : (List<?>) weightsObj) {
+                        if (o == null) throw new MemgresException("weight array may not contain nulls", "22023");
                         String ws = o.toString().trim().replace("\"", "");
                         if (!ws.isEmpty()) filterWeights.add(weightNamed(ws));
                     }
@@ -615,7 +627,9 @@ class TextSearchFunctions {
                     if (ws.startsWith("{") && ws.endsWith("}")) ws = ws.substring(1, ws.length() - 1);
                     for (String w : ws.split(",")) {
                         w = w.trim().replace("\"", "");
-                        if (!w.isEmpty()) filterWeights.add(weightNamed(w));
+                        if (w.isEmpty()) continue;
+                        if (w.equalsIgnoreCase("NULL")) throw new MemgresException("weight array may not contain nulls", "22023");
+                        filterWeights.add(weightNamed(w));
                     }
                 }
                 return vec.filter(filterWeights);
