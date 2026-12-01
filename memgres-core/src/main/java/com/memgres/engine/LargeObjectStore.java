@@ -63,8 +63,13 @@ class LargeObjectStore {
         if (data == null) {
             throw new MemgresException("large object " + loid + " does not exist", "42704");
         }
+        // A negative bound or a length that overflows the int sum reached Arrays.copyOfRange
+        // and escaped as a raw Java IllegalArgumentException. Reject it with PG's wording.
+        if (offset < 0 || length < 0 || (long) offset + length < offset) {
+            throw new MemgresException("invalid offset or length for large object " + loid, "22023");
+        }
         int start = Math.min(offset, data.length);
-        int end = Math.min(offset + length, data.length);
+        int end = (int) Math.min((long) offset + length, data.length);
         return Arrays.copyOfRange(data, start, end);
     }
 
@@ -75,6 +80,11 @@ class LargeObjectStore {
         byte[] existing = objects.get(loid);
         if (existing == null) {
             throw new MemgresException("large object " + loid + " does not exist", "42704");
+        }
+        // Guard the offset before it reaches System.arraycopy: a negative one is a client error,
+        // not a JVM exception with an implementation-specific message on the wire.
+        if (offset < 0 || (long) offset + newData.length > Integer.MAX_VALUE) {
+            throw new MemgresException("invalid offset for large object " + loid, "22023");
         }
         int needed = offset + newData.length;
         if (needed > existing.length) {
@@ -119,8 +129,11 @@ class LargeObjectStore {
         if (data == null) {
             throw new MemgresException("large object " + state.oid + " does not exist", "42704");
         }
+        if (len < 0) {
+            throw new MemgresException("invalid length for large-object read", "22023");
+        }
         int start = Math.min(state.position, data.length);
-        int end = Math.min(start + len, data.length);
+        int end = (int) Math.min((long) start + len, data.length);
         byte[] result = Arrays.copyOfRange(data, start, end);
         state.position = end;
         return result;

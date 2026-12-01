@@ -789,7 +789,10 @@ public class PlpgsqlExecutor {
                         else if (elem instanceof Number || elem instanceof Boolean) arrSb.append(elem);
                         else arrSb.append("'").append(elem.toString().replace("'", "''")).append("'");
                     }
-                    arrSb.append("]::").append(p.typeName()).append(")");
+                    // The declared type is spliced into the generated SQL. A quoted identifier
+                    // with SQL metacharacters in it would otherwise inject a second statement
+                    // into the body when the function is called.
+                    arrSb.append("]::").append(safeCastTypeName(p.typeName())).append(")");
                     val = new RawSql(arrSb.toString());
                 }
             } else if (p.defaultExpr() != null) {
@@ -803,7 +806,7 @@ public class PlpgsqlExecutor {
             // writing a bare NULL threw the type away, so a body of "state + val" over two null
             // integers became an addition of two untyped nulls with no operator to choose.
             if (val == null && p.typeName() != null && !p.typeName().trim().isEmpty()) {
-                val = new RawSql("NULL::" + p.typeName());
+                val = new RawSql("NULL::" + safeCastTypeName(p.typeName()));
             }
             scope.declare(pName, val);
             // A parameter answers to its position as well as its name, so a body that writes
@@ -1363,6 +1366,23 @@ public class PlpgsqlExecutor {
      * declared type carries no coercion of its own — a record, a cursor or a whole row, where a
      * cast would say nothing the value does not already say.
      */
+    /**
+     * A type name that is safe to splice into generated SQL. Parameter types are written by the
+     * routine's creator and reach here as text, but a quoted name can contain any character;
+     * without this check {@code NULL::"int; DROP TABLE t; --"} became two statements in the body.
+     * Accept the ordinary spellings — identifiers, schema qualification, typmod and array
+     * suffixes — and reject everything else with the code PostgreSQL uses for a bad definition.
+     */
+    private static String safeCastTypeName(String typeName) {
+        String name = typeName == null ? "" : typeName.trim();
+        if (name.isEmpty() || !name.matches(
+                "[A-Za-z_][A-Za-z0-9_$]*(\\.[A-Za-z_][A-Za-z0-9_$]*)*"
+                + "(\\s*\\(\\s*\\d+\\s*(,\\s*\\d+\\s*)?\\))?(\\s*\\[\\s*\\])*")) {
+            throw new MemgresException("invalid type name in routine parameter: \"" + name + "\"", "42P13");
+        }
+        return name;
+    }
+
     private String coercionType(String typeName) {
         if (typeName == null) return null;
         String type = typeName.trim();

@@ -13,6 +13,12 @@ public class DatabaseRegistry {
     private int maxConnections = 100;
     private int maxPreparedTransactions = 0;
     private boolean autoCreateDatabases = true;
+    /**
+     * Ceiling on databases a client can cause to be created before it authenticates. Startup
+     * may name any database and auto-creation honours it, so without a bound an unauthenticated
+     * client can grow this map without limit by connecting with a new database name each time.
+     */
+    private int maxDatabases = 100;
 
     public DatabaseRegistry(String defaultDbName) {
         this.defaultDbName = defaultDbName;
@@ -36,8 +42,12 @@ public class DatabaseRegistry {
         return databases.get(name);
     }
 
-    /** Create a new database. Returns false if it already exists. */
+    /** Create a new database. Returns false if it already exists or the instance is full. */
     public boolean createDatabase(String name) {
+        if (databases.size() >= maxDatabases) {
+            throw new MemgresException("database limit reached: at most " + maxDatabases
+                    + " databases may exist", "53300");
+        }
         Database db = new Database();
         db.setMaxConnections(maxConnections);
         db.setMaxPreparedTransactions(maxPreparedTransactions);
