@@ -3119,6 +3119,11 @@ public class AstExecutor {
         else if (stmt instanceof CommentStmt) {
             command = ((CommentStmt) stmt).isSecurityLabel() ? "SECURITY LABEL" : "COMMENT";
         }
+        // These three write rows or catalog entries but their class names do not start with
+        // Create/Alter/Drop, so a read-only transaction used to accept them.
+        else if (stmt instanceof CopyStmt && ((CopyStmt) stmt).isFrom()) command = "COPY FROM";
+        else if (stmt instanceof RefreshMaterializedViewStmt) command = "REFRESH MATERIALIZED VIEW";
+        else if (stmt instanceof ReassignOwnedStmt) command = "REASSIGN OWNED";
         else if (cls.startsWith("Create") || cls.startsWith("Alter") || cls.startsWith("Drop")) {
             command = commandTagOf(cls);
         } else return;

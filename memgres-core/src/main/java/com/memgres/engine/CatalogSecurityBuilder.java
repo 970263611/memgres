@@ -695,7 +695,7 @@ class CatalogSecurityBuilder {
                 col("backend_type", DataType.TEXT)
         );
         Table table = new Table("pg_stat_activity", cols);
-        for (Session s : database.getActiveSessions()) {
+        for (Session s : database.getVisibleSessions()) {
             String dbName = s.getDatabaseName();
             int dbOid = oids.oid("db:" + dbName);
             String user = s.getConnectingUser();
@@ -766,7 +766,7 @@ class CatalogSecurityBuilder {
         // statement took: a SELECT takes AccessShareLock, SELECT FOR UPDATE RowShareLock, and a
         // statement that changes rows RowExclusiveLock. A row for every relation whether or not
         // anything had touched it described locks nobody held.
-        for (Session s : database.getActiveSessions()) {
+        for (Session s : database.getVisibleSessions()) {
             for (Map.Entry<String, String> held : s.getRelationLocks().entrySet()) {
                 int relOid = oids.oid("rel:" + held.getKey());
                 table.insertRow(new Object[]{
@@ -779,7 +779,7 @@ class CatalogSecurityBuilder {
         }
 
         // Expose explicit table locks acquired via LOCK TABLE
-        for (Session s : database.getActiveSessions()) {
+        for (Session s : database.getVisibleSessions()) {
             for (Map.Entry<String, String> lockEntry : s.getTableLocks().entrySet()) {
                 String tableKey = lockEntry.getKey();
                 String lockMode = lockEntry.getValue();
@@ -797,7 +797,7 @@ class CatalogSecurityBuilder {
         // its transaction id once it has been assigned one. Both are always granted and always
         // exclusive, and a client reading pg_locks to see whether it is in a transaction found
         // neither of them.
-        for (Session s : database.getActiveSessions()) {
+        for (Session s : database.getVisibleSessions()) {
             String virtual = s.getPid() + "/1";
             // A live backend always holds a lock on its own virtual transaction, whether or not
             // a transaction block is open: every statement runs inside a transaction of some

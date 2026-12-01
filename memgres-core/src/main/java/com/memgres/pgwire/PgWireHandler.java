@@ -481,6 +481,9 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         seedReportedParameters();
 
         backendPid = cancelRegistry.nextPid();
+        // Keep SQL-visible identity in step with the BackendKeyData we are about to send, so
+        // pg_backend_pid(), pg_stat_activity.pid and pg_locks.pid name the cancelable backend.
+        if (session != null) session.setBackendPid(backendPid);
         // Protocol 3.2 asks for a cancel key long enough not to be guessed; 3.0 has room for four
         // bytes and no more, so the key is as long as the version in force allows.
         backendSecretKey = new byte[protocolMinor >= 2 ? 32 : 4];

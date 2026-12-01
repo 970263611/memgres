@@ -1625,7 +1625,7 @@ class SelectExecutor {
                     RowContext freshCtx = new RowContext(lockedBinding.table(),
                             lockedBinding.alias(), lockedBinding.row());
                     if (!executor.isTruthy(executor.evalExpr(stmt.where(), freshCtx))) {
-                        executor.database.unlockRow(lockedBinding.table().getName(), lockedBinding.row());
+                        executor.database.unlockRow(lockedBinding.table().getName(), lockedBinding.row(), executor.session);
                         lockable = false;
                     }
                 }
@@ -1713,7 +1713,7 @@ class SelectExecutor {
                 }
                 if (gone) {
                     for (int i = 0; i < lockedRows.size(); i++) {
-                        executor.database.unlockRow(lockedIn.get(i), lockedRows.get(i));
+                        executor.database.unlockRow(lockedIn.get(i), lockedRows.get(i), executor.session);
                     }
                     continue;
                 }

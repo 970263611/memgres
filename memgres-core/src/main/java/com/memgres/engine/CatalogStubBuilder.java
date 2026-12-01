@@ -660,7 +660,7 @@ class CatalogStubBuilder {
                 col("stats_reset", DataType.TIMESTAMPTZ)
         );
         Table table = new Table("pg_stat_database", cols);
-        int numBackends = database.getActiveSessions().size();
+        int numBackends = database.getVisibleSessions().size();
         table.insertRow(new Object[]{
                 oids.oid("db:memgres"), "memgres", numBackends,
                 database.getXactCommitCount(), 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L,

@@ -110,8 +110,15 @@ public class Session {
         }
     }
     private final List<PgNotice> pendingNotices = new ArrayList<>();
+    // Embedded sessions have no wire backend, so they keep the identity-based fallback pid.
+    // Once a wire connection is authenticated, PgWireHandler writes the pid it published in
+    // BackendKeyData here: pg_backend_pid() must name the same backend a CancelRequest targets.
+    private volatile int backendPid = 0;
+    // A prepared transaction is represented by a holder session so every existing MVCC reader
+    // keeps treating its writes as uncommitted until COMMIT PREPARED. It is not a real backend.
+    private volatile boolean preparedHolder = false;
     private final int pid = System.identityHashCode(this);
-    private final String tempSchemaName = "pg_temp_" + Math.abs(System.identityHashCode(this));
+    private final String tempSchemaName = "pg_temp_" + Database.nextTempSchemaId();
 
     // Prepared statements: name -> PreparedStmt
     private final Map<String, PreparedStmt> preparedStatements = new LinkedHashMap<>();
@@ -1147,10 +1154,26 @@ public class Session {
         String owner = connectingUser != null ? connectingUser : "memgres";
         String dbName = databaseName != null ? databaseName : "memgres";
 
+        // Keep the uncommitted state owned by a holder session. Clearing it here used to make
+        // a PREPAREd transaction's rows and DDL instantly visible to every other connection,
+        // and let ROLLBACK PREPARED take them away again. Every MVCC reader walks active
+        // sessions, so an in-transaction holder preserves the correct "not committed yet" view.
+        Session holder = new Session(database);
+        holder.preparedHolder = true;
+        holder.status = TransactionStatus.IN_TRANSACTION;
+        holder.transactionId = transactionId;
+        holder.transactionIdAssigned = true;
+        holder.setConnectingUser(owner);
+        holder.setDatabaseName(dbName);
+        holder.uncommittedInserts = capturedInserts;
+        holder.uncommittedUpdates = capturedUpdates;
+        holder.uncommittedDeletes = capturedDeletes;
+        database.transferUncommittedObjects(this, holder);
+
         Database.PreparedTransaction pt = new Database.PreparedTransaction(
                 gid, transactionId, java.time.OffsetDateTime.now(),
                 owner, dbName,
-                capturedUndo, capturedInserts, capturedUpdates, capturedDeletes);
+                capturedUndo, holder, capturedInserts, capturedUpdates, capturedDeletes);
 
         uncommittedInserts = new ConcurrentHashMap<>();
         uncommittedUpdates = new ConcurrentHashMap<>();
@@ -1193,6 +1216,7 @@ public class Session {
         pt.uncommittedInserts.clear();
         pt.uncommittedUpdates.clear();
         pt.uncommittedDeletes.clear();
+        retirePreparedHolder(pt);
     }
 
     /**
@@ -1206,6 +1230,18 @@ public class Session {
         pt.uncommittedInserts.clear();
         pt.uncommittedUpdates.clear();
         pt.uncommittedDeletes.clear();
+        retirePreparedHolder(pt);
+    }
+
+    /** The transaction is over: drop the holder so its writes become visible and the catalogs
+     *  stop reporting an extra backend. */
+    private static void retirePreparedHolder(Database.PreparedTransaction pt) {
+        Session holder = pt.holder;
+        if (holder == null) return;
+        holder.status = TransactionStatus.IDLE;
+        Database db = holder.getDatabase();
+        db.clearUncommittedObjects(holder);
+        db.unregisterSession(holder);
     }
 
     /** Everything one savepoint has to be able to put back. */
@@ -1411,17 +1447,17 @@ public class Session {
         }
         SavepointFrame frame = savepoints.get(index);
 
-        // Restore MVCC maps to their state at savepoint creation time.
-        // This must happen BEFORE applyUndo so that concurrent readers see consistent
-        // MVCC visibility during the undo process. The volatile swap is atomic from
-        // the perspective of cross-session reads.
+        // Undo first, then swap the MVCC maps. Swapping first removes the "uncommitted" mark
+        // from rows that are still present in the table, so a concurrent reader can mistake
+        // subtransaction rows for committed ones during the undo. Full rollback uses this same
+        // undo-before-clear order for exactly that reason.
+        applyUndo(frame.undoPosition);
+
         if (frame.mvcc != null) {
             uncommittedInserts = frame.mvcc.inserts;
             uncommittedUpdates = frame.mvcc.updates;
             uncommittedDeletes = frame.mvcc.deletes;
         }
-
-        applyUndo(frame.undoPosition);
 
         // Row locks and GUC values set after the savepoint go away with the subtransaction
         database.releaseRowLocksAfter(this, frame.lockMark);
@@ -1583,7 +1619,16 @@ public class Session {
     }
 
     public int getPid() {
-        return pid;
+        return backendPid != 0 ? backendPid : pid;
+    }
+
+    /** The pid from the wire handshake's BackendKeyData, used by pg_backend_pid() and catalogs. */
+    public void setBackendPid(int backendPid) {
+        this.backendPid = backendPid;
+    }
+
+    public boolean isPreparedHolder() {
+        return preparedHolder;
     }
 
     public Database getDatabase() {
@@ -1656,6 +1701,10 @@ public class Session {
         // Release all advisory locks (session- and transaction-level) held by this session,
         // matching PG's backend-exit cleanup.
         database.releaseAllAdvisoryLocks(this);
+        // Drop LISTEN registrations as well. Without this the dead backend stays in the
+        // pub/sub registry forever: every later NOTIFY queues a notification onto a session
+        // nobody will ever drain, leaking memory and keeping the channel's sink reachable.
+        database.getNotificationManager().unlistenAll(this);
         database.unregisterSession(this);
     }
 

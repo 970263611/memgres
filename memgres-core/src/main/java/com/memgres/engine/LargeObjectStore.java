@@ -22,7 +22,7 @@ class LargeObjectStore {
     /** State for an open file descriptor. */
     static class FdState {
         final long oid;
-        int position;
+        volatile int position;
 
         FdState(long oid) {
             this.oid = oid;
@@ -86,12 +86,15 @@ class LargeObjectStore {
         if (offset < 0 || (long) offset + newData.length > Integer.MAX_VALUE) {
             throw new MemgresException("invalid offset for large object " + loid, "22023");
         }
-        int needed = offset + newData.length;
-        if (needed > existing.length) {
-            existing = Arrays.copyOf(existing, needed);
-        }
-        System.arraycopy(newData, 0, existing, offset, newData.length);
-        objects.put(loid, existing);
+        // Replace the whole array atomically. Mutating the published array in place let a
+        // concurrent loGet observe a half-written object and let two loPut calls lose one update.
+        objects.compute(loid, (k, current) -> {
+            int needed = offset + newData.length;
+            byte[] next = current == null || needed > current.length
+                    ? Arrays.copyOf(current == null ? new byte[0] : current, needed) : current.clone();
+            System.arraycopy(newData, 0, next, offset, newData.length);
+            return next;
+        });
     }
 
     /**
@@ -132,11 +135,13 @@ class LargeObjectStore {
         if (len < 0) {
             throw new MemgresException("invalid length for large-object read", "22023");
         }
-        int start = Math.min(state.position, data.length);
-        int end = (int) Math.min((long) start + len, data.length);
-        byte[] result = Arrays.copyOfRange(data, start, end);
-        state.position = end;
-        return result;
+        synchronized (state) {
+            int start = Math.min(state.position, data.length);
+            int end = (int) Math.min((long) start + len, data.length);
+            byte[] result = Arrays.copyOfRange(data, start, end);
+            state.position = end;
+            return result;
+        }
     }
 
     /**
@@ -147,7 +152,9 @@ class LargeObjectStore {
         if (state == null) {
             throw new MemgresException("invalid large-object descriptor: " + fd, "42704");
         }
-        return state.position;
+        synchronized (state) {
+            return state.position;
+        }
     }
 
     /**
@@ -163,13 +170,17 @@ class LargeObjectStore {
         if (existing == null) {
             throw new MemgresException("large object " + state.oid + " does not exist", "42704");
         }
-        int needed = state.position + data.length;
-        if (needed > existing.length) {
-            existing = Arrays.copyOf(existing, needed);
+        synchronized (state) {
+            final int at = state.position;
+            objects.compute(state.oid, (k, current) -> {
+                int needed = at + data.length;
+                byte[] next = current == null || needed > current.length
+                        ? Arrays.copyOf(current == null ? new byte[0] : current, needed) : current.clone();
+                System.arraycopy(data, 0, next, at, data.length);
+                return next;
+            });
+            state.position = at + data.length;
         }
-        System.arraycopy(data, 0, existing, state.position, data.length);
-        objects.put(state.oid, existing);
-        state.position += data.length;
         return data.length;
     }
 
@@ -195,18 +206,20 @@ class LargeObjectStore {
         }
         byte[] data = objects.get(state.oid);
         int size = data != null ? data.length : 0;
-        switch (whence) {
-            case 0: // SEEK_SET
-                state.position = offset;
-                break;
-            case 1: // SEEK_CUR
-                state.position += offset;
-                break;
-            case 2: // SEEK_END
-                state.position = size + offset;
-                break;
-            default:
-                throw new MemgresException("invalid whence: " + whence, "22023");
+        synchronized (state) {
+            switch (whence) {
+                case 0: // SEEK_SET
+                    state.position = offset;
+                    break;
+                case 1: // SEEK_CUR
+                    state.position += offset;
+                    break;
+                case 2: // SEEK_END
+                    state.position = size + offset;
+                    break;
+                default:
+                    throw new MemgresException("invalid whence: " + whence, "22023");
+            }
         }
         return state.position;
     }
@@ -223,7 +236,7 @@ class LargeObjectStore {
         if (data == null) {
             throw new MemgresException("large object " + state.oid + " does not exist", "42704");
         }
-        objects.put(state.oid, Arrays.copyOf(data, len));
+        objects.compute(state.oid, (k, current) -> Arrays.copyOf(data, len));
         return 0;
     }
 

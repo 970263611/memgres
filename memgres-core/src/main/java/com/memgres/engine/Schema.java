@@ -93,6 +93,15 @@ public class Schema {
         return shown == null ? visible : shown;
     }
 
+    /** PREPARE hands an open transaction's uncommitted drops to its holder session. */
+    void transferDroppedBy(Session from, Session to) {
+        for (Map.Entry<String, Object[]> e : droppedUncommitted.entrySet()) {
+            if (e.getValue()[1] == from) {
+                e.setValue(new Object[]{e.getValue()[0], to});
+            }
+        }
+    }
+
     /** The transaction that dropped these relations has ended; stop holding them for anyone. */
     void forgetDroppedBy(Session dropper) {
         droppedUncommitted.values().removeIf(v -> v[1] == dropper);

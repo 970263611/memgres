@@ -26,6 +26,14 @@ import java.util.stream.Collectors;
  */
 public class Database {
 
+    // Backend-local temp namespaces need unique names. identityHashCode is only a 31-bit hash,
+    // so two live sessions could collide and share a temp schema; a monotonic counter cannot.
+    private static final AtomicLong NEXT_TEMP_SCHEMA_ID = new AtomicLong(1);
+
+    static long nextTempSchemaId() {
+        return NEXT_TEMP_SCHEMA_ID.getAndIncrement();
+    }
+
     private final Map<String, Schema> schemas = new ConcurrentHashMap<>();
     /** Schema-level ACLs: schema name -> list of ACL items (e.g. "role=U/grantor"). */
     private final Map<String, List<String>> schemaAcls = new ConcurrentHashMap<>();
@@ -646,6 +654,11 @@ public class Database {
         private final Map<String, Set<String>> rolePrivileges;
         private final Map<String, String> objectOwners;
         private final List<DefaultAclEntry> defaultAcls;
+        // ACL display order and the PUBLIC-default revocation marks are catalog state too.
+        // Without them a ROLLBACK restored the privileges but left proacl/order changed.
+        private final Set<String> touchedAcls;
+        private final Map<String, List<String>> aclGranteeOrder;
+        private final Set<String> revokedPublicDefaults;
 
         private CatalogState(Database db) {
             roles = copyNestedMap(db.roles);
@@ -654,6 +667,15 @@ public class Database {
             rolePrivileges = copyNestedSet(db.rolePrivileges);
             objectOwners = new java.util.HashMap<>(db.objectOwners);
             defaultAcls = new ArrayList<>(db.defaultAcls);
+            touchedAcls = new java.util.HashSet<>(db.touchedAcls);
+            aclGranteeOrder = new java.util.HashMap<>();
+            for (Map.Entry<String, List<String>> e : db.aclGranteeOrder.entrySet()) {
+                List<String> order = e.getValue();
+                synchronized (order) {
+                    aclGranteeOrder.put(e.getKey(), new ArrayList<>(order));
+                }
+            }
+            revokedPublicDefaults = new java.util.HashSet<>(db.revokedPublicDefaults);
         }
 
         private static <K, V> Map<K, Map<String, String>> copyNestedMap(
@@ -696,6 +718,15 @@ public class Database {
             defaultAcls.clear();
             defaultAcls.addAll(state.defaultAcls);
         }
+        touchedAcls.clear();
+        touchedAcls.addAll(state.touchedAcls);
+        aclGranteeOrder.clear();
+        for (Map.Entry<String, List<String>> e : state.aclGranteeOrder.entrySet()) {
+            aclGranteeOrder.put(e.getKey(),
+                    java.util.Collections.synchronizedList(new ArrayList<>(e.getValue())));
+        }
+        revokedPublicDefaults.clear();
+        revokedPublicDefaults.addAll(state.revokedPublicDefaults);
     }
 
     // Extension schema: extension name -> schema name
@@ -712,13 +743,15 @@ public class Database {
         public final String owner;
         public final String database;
         public final List<Session.UndoEntry> undoLog;
+        /** Keeps the uncommitted writes visible as such to every concurrent reader. */
+        public final Session holder;
         public final Map<String, Set<Object[]>> uncommittedInserts;
         public final Map<String, Map<Object[], Object[]>> uncommittedUpdates;
         public final Map<String, List<Object[]>> uncommittedDeletes;
 
         public PreparedTransaction(String gid, long transactionId, java.time.OffsetDateTime prepared,
                                    String owner, String database,
-                                   List<Session.UndoEntry> undoLog,
+                                   List<Session.UndoEntry> undoLog, Session holder,
                                    Map<String, Set<Object[]>> uncommittedInserts,
                                    Map<String, Map<Object[], Object[]>> uncommittedUpdates,
                                    Map<String, List<Object[]>> uncommittedDeletes) {
@@ -728,6 +761,7 @@ public class Database {
             this.owner = owner;
             this.database = database;
             this.undoLog = undoLog;
+            this.holder = holder;
             this.uncommittedInserts = uncommittedInserts;
             this.uncommittedUpdates = uncommittedUpdates;
             this.uncommittedDeletes = uncommittedDeletes;
@@ -1109,6 +1143,19 @@ public class Database {
         return activeSessions;
     }
 
+    /**
+     * Sessions a client can see in pg_stat_activity / pg_locks. A prepared transaction keeps a
+     * holder session alive so its writes stay uncommitted to other readers, but that holder is
+     * not a backend of its own and must not appear in backend catalogs.
+     */
+    public java.util.Collection<Session> getVisibleSessions() {
+        java.util.List<Session> visible = new java.util.ArrayList<>();
+        for (Session s : activeSessions) {
+            if (!s.isPreparedHolder()) visible.add(s);
+        }
+        return visible;
+    }
+
     // Transaction commit counter
     public void incrementXactCommit() { xactCommitCount.incrementAndGet(); }
     public long getXactCommitCount() { return xactCommitCount.get(); }
@@ -1149,17 +1196,20 @@ public class Database {
             columnStatistics.remove(key);
             return;
         }
-        // An ANALYZE that names columns replaces those and leaves the rest as they were.
-        Map<String, ColumnStatistics> held = columnStatistics.get(key);
-        if (held == null) {
-            columnStatistics.put(key, new LinkedHashMap<>(gathered));
-        } else {
-            held.putAll(gathered);
-        }
+        // Publish a new map rather than mutating one readers may be iterating through pg_stats;
+        // an ANALYZE that names columns replaces those and leaves the rest as they were.
+        columnStatistics.compute(key, (k, held) -> {
+            Map<String, ColumnStatistics> merged = held == null
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(held);
+            merged.putAll(gathered);
+            return merged;
+        });
     }
 
+    /** Returns a snapshot: callers iterate it while ANALYZE may be publishing a newer one. */
     Map<String, ColumnStatistics> getColumnStatistics(String schemaTable) {
-        return columnStatistics.get(schemaTable.toLowerCase(java.util.Locale.ROOT));
+        Map<String, ColumnStatistics> held = columnStatistics.get(schemaTable.toLowerCase(java.util.Locale.ROOT));
+        return held == null ? null : new LinkedHashMap<>(held);
     }
 
     void forgetColumnStatistics(String schemaTable) {
@@ -1194,10 +1244,15 @@ public class Database {
     }
 
     public Schema getOrCreateSchema(String name) {
-        boolean existed = schemas.containsKey(name);
-        Schema schema = schemas.computeIfAbsent(name, Schema::new);
-        if (!existed) markUncommittedObject(schema, CURRENT_VIEWER.get());
-        return schema;
+        // Creation and the uncommitted-creator mark must be one atomic step. Two sessions first
+        // touching the same new schema used to both see "absent"; the later mark overwrote the
+        // earlier creator, making the first session unable to see its own schema.
+        return schemas.compute(name, (k, existing) -> {
+            if (existing != null) return existing;
+            Schema created = new Schema(k);
+            markUncommittedObject(created, CURRENT_VIEWER.get());
+            return created;
+        });
     }
 
     /**
@@ -1273,7 +1328,8 @@ public class Database {
     }
 
     public void addSchemaAcl(String schemaName, String aclItem) {
-        schemaAcls.computeIfAbsent(schemaName.toLowerCase(java.util.Locale.ROOT), k -> new java.util.ArrayList<>()).add(aclItem);
+        schemaAcls.computeIfAbsent(schemaName.toLowerCase(java.util.Locale.ROOT),
+                k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(aclItem);
     }
 
     public List<String> getSchemaAcl(String schemaName) {
@@ -1669,7 +1725,7 @@ public class Database {
         // where it was quoted -- so folding it again made CREATE FUNCTION "ZzFn" answer to zzfn,
         // which is a function PostgreSQL says does not exist.
         String key = function.getName();
-        List<PgFunction> overloads = functionOverloads.computeIfAbsent(key, k -> new ArrayList<>());
+        List<PgFunction> overloads = functionOverloads.computeIfAbsent(key, k -> new java.util.concurrent.CopyOnWriteArrayList<>());
         overloads.add(function);
         functions.put(key, function); // last-added wins for simple name lookup
         // The number is handed out here rather than at the first question about the routine,
@@ -1995,7 +2051,7 @@ public class Database {
         // Update the function's name
         func.setName(newName);
         // Add to the new name's overload list
-        List<PgFunction> newOverloads = functionOverloads.computeIfAbsent(newKey, k -> new ArrayList<>());
+        List<PgFunction> newOverloads = functionOverloads.computeIfAbsent(newKey, k -> new java.util.concurrent.CopyOnWriteArrayList<>());
         newOverloads.add(func);
         functions.put(newKey, func);
         // Update schema registry
@@ -2047,7 +2103,8 @@ public class Database {
 
     // Triggers
     public void addTrigger(PgTrigger trigger) {
-        triggers.computeIfAbsent(trigger.getTableName().toLowerCase(java.util.Locale.ROOT), k -> new ArrayList<>())
+        triggers.computeIfAbsent(trigger.getTableName().toLowerCase(java.util.Locale.ROOT),
+                k -> new java.util.concurrent.CopyOnWriteArrayList<>())
                 .add(trigger);
     }
 
@@ -2131,7 +2188,8 @@ public class Database {
      */
     private PgTrigger cloneOnto(PgTrigger trigger, Table parent, Table partition) {
         List<PgTrigger> here = triggers.computeIfAbsent(
-                partition.getName().toLowerCase(java.util.Locale.ROOT), k -> new ArrayList<>());
+                partition.getName().toLowerCase(java.util.Locale.ROOT),
+                k -> new java.util.concurrent.CopyOnWriteArrayList<>());
         for (PgTrigger existing : here) {
             if (existing.getName().equalsIgnoreCase(trigger.getName())
                     && existing.getEvent() == trigger.getEvent()) {
@@ -2223,7 +2281,8 @@ public class Database {
     public void restoreTriggersForTable(String tableName, List<PgTrigger> restored) {
         if (restored == null || restored.isEmpty()) return;
         String key = tableName.toLowerCase(java.util.Locale.ROOT);
-        List<PgTrigger> list = triggers.computeIfAbsent(key, k -> new ArrayList<>());
+        List<PgTrigger> list = triggers.computeIfAbsent(key,
+                k -> new java.util.concurrent.CopyOnWriteArrayList<>());
         for (PgTrigger t : restored) {
             if (!list.contains(t)) list.add(t);
         }
@@ -2377,6 +2436,20 @@ public class Database {
         for (Schema schema : schemas.values()) schema.forgetDroppedBy(creator);
         synchronized (uncommittedObjects) {
             uncommittedObjects.values().removeIf(s -> s == creator);
+        }
+    }
+
+    /**
+     * Hand the uncommitted DDL ownership of a transaction to its prepared holder. PREPARE must not
+     * publish objects the transaction created, nor resurrect objects it dropped, before commit.
+     */
+    public void transferUncommittedObjects(Session from, Session to) {
+        if (from == null || to == null) return;
+        for (Schema schema : schemas.values()) schema.transferDroppedBy(from, to);
+        synchronized (uncommittedObjects) {
+            for (Map.Entry<Object, Session> e : uncommittedObjects.entrySet()) {
+                if (e.getValue() == from) e.setValue(to);
+            }
         }
     }
 
@@ -3798,36 +3871,45 @@ public class Database {
      * <p>A savepoint records them so rolling back to it can put them back as they were. They
      * belong to the transaction, and a piece of a transaction that is undone did not take them.
      */
-    public synchronized Map<AdvisoryLockId, int[]> advisoryXactHolds(Session session) {
-        Map<AdvisoryLockId, int[]> held = new LinkedHashMap<>();
-        for (Map.Entry<AdvisoryLockId, List<AdvisoryHold>> e : advisoryLocks.entrySet()) {
-            for (AdvisoryHold hold : e.getValue()) {
-                if (hold.session == session && (hold.xactExclusive > 0 || hold.xactShared > 0)) {
-                    held.put(e.getKey(), new int[]{hold.xactExclusive, hold.xactShared});
+    public Map<AdvisoryLockId, int[]> advisoryXactHolds(Session session) {
+        // advisoryLocks is an ordinary HashMap guarded exclusively by advisoryMonitor. Locking
+        // `this` here let a concurrent grantAdvisory() mutate the map while this iterated it,
+        // throwing ConcurrentModificationException and recording a partial savepoint snapshot.
+        synchronized (advisoryMonitor) {
+            Map<AdvisoryLockId, int[]> held = new LinkedHashMap<>();
+            for (Map.Entry<AdvisoryLockId, List<AdvisoryHold>> e : advisoryLocks.entrySet()) {
+                for (AdvisoryHold hold : e.getValue()) {
+                    if (hold.session == session && (hold.xactExclusive > 0 || hold.xactShared > 0)) {
+                        held.put(e.getKey(), new int[]{hold.xactExclusive, hold.xactShared});
+                    }
                 }
             }
+            return held;
         }
-        return held;
     }
 
     /** Put this session's transaction-level advisory locks back to a recorded state. */
-    public synchronized void restoreAdvisoryXactHolds(Session session, Map<AdvisoryLockId, int[]> held) {
+    public void restoreAdvisoryXactHolds(Session session, Map<AdvisoryLockId, int[]> held) {
         if (held == null) return;
-        Iterator<Map.Entry<AdvisoryLockId, List<AdvisoryHold>>> it = advisoryLocks.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<AdvisoryLockId, List<AdvisoryHold>> e = it.next();
-            int[] want = held.get(e.getKey());
-            Iterator<AdvisoryHold> holds = e.getValue().iterator();
-            while (holds.hasNext()) {
-                AdvisoryHold hold = holds.next();
-                if (hold.session != session) continue;
-                hold.xactExclusive = want == null ? 0 : want[0];
-                hold.xactShared = want == null ? 0 : want[1];
-                if (hold.empty()) holds.remove();
+        // Same monitor as every other mutation of advisoryLocks, and notifyAll on that monitor:
+        // advisoryLock() waits on advisoryMonitor, so notifying `this` never woke a waiter.
+        synchronized (advisoryMonitor) {
+            Iterator<Map.Entry<AdvisoryLockId, List<AdvisoryHold>>> it = advisoryLocks.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<AdvisoryLockId, List<AdvisoryHold>> e = it.next();
+                int[] want = held.get(e.getKey());
+                Iterator<AdvisoryHold> holds = e.getValue().iterator();
+                while (holds.hasNext()) {
+                    AdvisoryHold hold = holds.next();
+                    if (hold.session != session) continue;
+                    hold.xactExclusive = want == null ? 0 : want[0];
+                    hold.xactShared = want == null ? 0 : want[1];
+                    if (hold.empty()) holds.remove();
+                }
+                if (e.getValue().isEmpty()) it.remove();
             }
-            if (e.getValue().isEmpty()) it.remove();
+            advisoryMonitor.notifyAll();
         }
-        notifyAll();
     }
 
     private Session advisoryBlocker(AdvisoryLockId id, Session session, boolean shared) {
@@ -4218,11 +4300,18 @@ public class Database {
         }
     }
 
-    public void unlockRow(String tableName, Object[] row) {
+    public void unlockRow(String tableName, Object[] row, Session session) {
+        // A compatible row lock can be held by several sessions at once (KEY SHARE and SHARE
+        // coexist). Removing the whole entry here used to release everyone else's lock too, so
+        // a later FOR UPDATE could run while another transaction still believed it held SHARE.
         Map<Object[], List<LockEntry>> locks = rowLocks.get(tableName.toLowerCase(java.util.Locale.ROOT));
         if (locks != null) {
             synchronized (locks) {
-                locks.remove(row);
+                List<LockEntry> entries = locks.get(row);
+                if (entries != null) {
+                    entries.removeIf(e -> e.session == session);
+                    if (entries.isEmpty()) locks.remove(row);
+                }
             }
         }
     }
