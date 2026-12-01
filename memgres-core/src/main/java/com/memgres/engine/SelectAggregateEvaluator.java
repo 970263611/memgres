@@ -1579,10 +1579,13 @@ class SelectAggregateEvaluator {
         switch (name) {
             case "count": {
                 if (fn.star()) {
-                    // A generated series is produced lazily. Taking its size alone skips the
-                    // row production a real scan performs, which let COUNT(*) finish under a
-                    // statement_timeout that PostgreSQL spends generating the same rows and
-                    // hits. Walk a function result once so the per-row cancellation poll runs.
+                    // A generated series is arithmetic on its bounds: reading group.get(i)
+                    // materialises every value, making a twenty-million-row COUNT take seconds.
+                    // Answering from size() alone, though, skips the cancellation poll a real
+                    // scan performs, so a 1.5 ms statement_timeout (replay/inv2/205.sql) that
+                    // PostgreSQL reports went unnoticed. Walk the row count but poll only every
+                    // 1024 iterations and never touch a value: long enough for a deadline to
+                    // fire, cheap enough that counting stays arithmetic rather than a scan.
                     if (!group.isEmpty()) {
                         java.util.List<RowContext.TableBinding> bindings = group.get(0).getBindings();
                         boolean generated = !bindings.isEmpty()
@@ -1590,7 +1593,9 @@ class SelectAggregateEvaluator {
                                 && bindings.get(0).table().isFunctionResult();
                         if (generated) {
                             int rows = group.size();
-                            for (int i = 1; i < rows; i++) group.get(i);
+                            for (int i = 0; i < rows; i++) {
+                                if ((i & 1023) == 0) StatementCancel.check();
+                            }
                         }
                     }
                     return (long) group.size();

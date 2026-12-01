@@ -205,9 +205,10 @@ class PrivilegeEnforcementTest {
         exec("CREATE ROLE m9grantee LOGIN");
         exec("CREATE TABLE m9t(id int)");
         exec("GRANT SELECT ON m9t TO m9grantor WITH GRANT OPTION");
-        // Connect as m9grantor directly (not SET ROLE from superuser, which falls back to session user)
+        // Connect as m9grantor directly (not SET ROLE from superuser, which falls back to session user).
+        // The wire challenge accepts the connecting role's own name as its password.
         try (Connection grantorConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", "m9grantor", "")) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", "m9grantor", "m9grantor")) {
             grantorConn.setAutoCommit(true);
             try (Statement st = grantorConn.createStatement()) {
                 // Can grant SELECT (held with grant option)

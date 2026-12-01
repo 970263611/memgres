@@ -305,8 +305,9 @@ class RlsEnforcementTest {
         exec("GRANT ALL ON rsoe_t TO rsoe_user");
         exec("CREATE POLICY rsoe_sel ON rsoe_t FOR SELECT USING (id = 1)");
         try {
+            // The wire challenge accepts the connecting role's own name as its password.
             try (Connection c2 = DriverManager.getConnection(
-                    memgres.getJdbcUrl() + "?preferQueryMode=simple", "rsoe_user", "")) {
+                    memgres.getJdbcUrl() + "?preferQueryMode=simple", "rsoe_user", "rsoe_user")) {
                 c2.setAutoCommit(true);
                 try (Statement st = c2.createStatement()) {
                     st.execute("SET row_security = off");
