@@ -15,7 +15,8 @@ import java.util.*;
  *   args[0] = suite directory name (sql-verify | sql-verify-pg18 | sql-verify-pg18-v2 | feature-comparison | function-validations)
  *   args[1] = optional single .sql file name to restrict the run
  *
- * Local PG credentials are fixed per the task: postgres/123456 on localhost:5432.
+ * Local PG credentials are fixed per the task: postgres/123456 on localhost:5433 by default
+ * (override with -Dpg.port=...).
  * A dedicated database 'memgrestest' is created/cleaned so the default 'postgres' DB is untouched.
  */
 public class LiveDiffDriver {
