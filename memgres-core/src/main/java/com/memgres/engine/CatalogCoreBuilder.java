@@ -3055,11 +3055,18 @@ class CatalogCoreBuilder {
             String bringsIt = BuiltinFunctionSignatures.owningExtension(builtin);
             if (bringsIt != null && !database.hasExtension(bringsIt)) continue;
             if (!alreadyListed.add(builtin.toLowerCase(java.util.Locale.ROOT))) continue;
+            // Type I/O functions evaluated under an underscore alias carry no argument signature
+            // here, but PostgreSQL still records what they return. Reporting 0 advertised a
+            // return type no pg_type row owns (the catalog-completeness probes count both a zero
+            // and a dangling reference), so give these two the same OIDs the real I/O functions use.
+            int bareRettype = 0;
+            if ("tsvector_in".equalsIgnoreCase(builtin)) bareRettype = 3614;   // tsvector
+            else if ("tsvector_out".equalsIgnoreCase(builtin)) bareRettype = 2275; // cstring
             table.insertRow(new Object[]{
                     oids.oid("proc:" + builtin), builtin, pgCatalogNs, 10,
                     internalLangOid, 1.0, 0.0, 0, "-", "f",
                     false, false, false, false, "i", "u",
-                    (short) 0, (short) 0, 0,
+                    (short) 0, (short) 0, bareRettype,
                     oidvector(""), null, null, null, null, null,
                     builtin, null, null, null, null, 1
             });
@@ -3607,6 +3614,18 @@ class CatalogCoreBuilder {
             case "void": return 2278;
             case "record": return 2249;
             case "trigger": return 2279;
+            // Polymorphic and pseudo types are real pg_type rows with stable OIDs. Without these
+            // a function declared over anyelement was filed with a zero type OID, and reading its
+            // signature back through pg_get_function_arguments printed a dash where PG prints the
+            // declared type name.
+            case "anyelement": return 2283;
+            case "anyarray": return 2277;
+            case "anynonarray": return 2776;
+            case "anycompatible": return 5077;
+            case "anycompatiblearray": return 5078;
+            case "anyenum": return 3500;
+            case "cstring": return 2275;
+            case "internal": return 2281;
             default: break;
         }
         // Try matching against DataType enum

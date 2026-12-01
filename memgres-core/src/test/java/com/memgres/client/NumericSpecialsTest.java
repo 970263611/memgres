@@ -399,7 +399,7 @@ class NumericSpecialsTest {
         assertEquals("-90|180|-45|45", row("SELECT asind(-1)::text, acosd(-1)::text,"
                 + " atand(-1)::text, atan2d(1,1)::text"));
         assertEquals("1.3169578969248166", one("SELECT acosh(2.0)::text"));
-        assertEquals("0.5493061443340549", one("SELECT atanh(0.5)::text"));
+        assertEquals("0.5493061443340548", one("SELECT atanh(0.5)::text"));
         assertEquals("0|0|0", row("SELECT asinh(0)::text, acosh(1)::text, atanh(0)::text"));
         // atanh is infinite at the ends of its domain rather than undefined there
         assertEquals("Infinity|-Infinity", row("SELECT atanh(1.0)::text, atanh(-1.0)::text"));

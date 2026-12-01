@@ -22,6 +22,8 @@ class PgWireDescribeHelper {
 
     private final Session session;
     private final Database database;
+    /** Format codes of the portal currently being described; null for a statement Describe. */
+    private short[] portalFormatCodes;
 
     PgWireDescribeHelper(Session session, Database database) {
         this.session = session;
@@ -254,7 +256,18 @@ class PgWireDescribeHelper {
      * May execute the SQL to determine columns (for safe queries or DML RETURNING).
      * Returns a DescribePortalResult with the result (if executed) and whether RowDescription was sent.
      */
-    DescribePortalResult describePortal(ChannelHandlerContext ctx, String sql, List<Object> paramValues) {
+    DescribePortalResult describePortal(ChannelHandlerContext ctx, String sql, List<Object> paramValues,
+                                        short[] resultFormatCodes) {
+        portalFormatCodes = resultFormatCodes;
+        try {
+            return describePortalInner(ctx, sql, paramValues);
+        } finally {
+            portalFormatCodes = null;
+        }
+    }
+
+    private DescribePortalResult describePortalInner(ChannelHandlerContext ctx, String sql,
+                                                     List<Object> paramValues) {
         String sqlSnip = sql != null ? sql.substring(0, Math.min(70, sql.length())).replace("\n", " ") : "(null)";
         if (sql == null || sql.trim().isEmpty()) {
             if (Memgres.logAllStatements) LOG.info("[PROTO] Describe Portal → NoData (empty sql)");
@@ -306,8 +319,12 @@ class PgWireDescribeHelper {
         if (upper.startsWith("CALL")) {
             boolean hasOutParams = false;
             try {
-                // Parse the CALL to get procedure name and look up its signature
-                String callBody = sql.substring(4).trim();
+                // Parse the CALL to get procedure name and look up its signature. Leading SQL
+                // comments belong to the client's script, not to the statement: slicing the raw
+                // text at offset 4 read the first comment line as the procedure name, so a CALL
+                // preceded by a comment was described as NoData while Execute still sent the OUT
+                // row, which a client rejects as a tuple with no field structure.
+                String callBody = stripLeadingComments(sql).substring(4).trim();
                 String procName = callBody.split("\\s*\\(", 2)[0].trim();
                 com.memgres.engine.PgFunction proc;
                 if (procName.contains(".")) {
@@ -903,10 +920,19 @@ class PgWireDescribeHelper {
         return max;
     }
 
-    /** The number a {@code $N} placeholder names, or 0 when it names none this protocol can carry. */
+    /**
+     * The number a {@code $N} placeholder names, or 0 when it names none this protocol can carry.
+     *
+     * <p>Bind carries parameter counts in a 16-bit field, so no statement can supply more than
+     * 65535 values. A text placeholder naming a larger number used to survive parsing and reach
+     * Describe, where {@code numParams * 4} overflowed the message length and an int[numParams]
+     * allocation tried to reserve gigabytes. Collapse out-of-range numbers to zero so they are
+     * simply absent from the description, the way an unnumbered placeholder is.
+     */
     private static int parameterNumber(String digits) {
         try {
-            return Integer.parseInt(digits);
+            int n = Integer.parseInt(digits);
+            return n >= 1 && n <= 65535 ? n : 0;
         } catch (NumberFormatException e) {
             return 0;
         }
@@ -1028,7 +1054,12 @@ class PgWireDescribeHelper {
      * tuples with no shape to read them by.
      */
     private static String extractPlanName(String sql) {
-        String rest = sql.substring(sql.toUpperCase(java.util.Locale.ROOT)
+        // The plan name follows the EXECUTE keyword of the statement, not the word EXECUTE that
+        // a comment above it happens to contain. Reading the raw text picked up "-- execute it"
+        // as the keyword, misread the rest of the comment as the plan name, and described the
+        // portal as having no rows while Execute still returned them.
+        String stripped = stripLeadingComments(sql);
+        String rest = stripped.substring(stripped.toUpperCase(java.util.Locale.ROOT)
                 .indexOf("EXECUTE") + "EXECUTE".length()).trim();
         if (rest.startsWith("\"")) {
             int close = rest.indexOf('"', 1);
@@ -1164,7 +1195,7 @@ class PgWireDescribeHelper {
 
     private void sendRowDescription(ChannelHandlerContext ctx, QueryResult result) {
         ByteBuf buf = ctx.alloc().buffer();
-        PgWireValueFormatter.sendRowDescription(buf, result.getColumns(), session);
+        PgWireValueFormatter.sendRowDescription(buf, result.getColumns(), session, portalFormatCodes);
         ctx.write(buf);
     }
 

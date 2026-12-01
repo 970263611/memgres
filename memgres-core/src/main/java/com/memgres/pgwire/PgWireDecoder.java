@@ -31,8 +31,15 @@ public class PgWireDecoder extends ByteToMessageDecoder {
     /** The types whose body may be as large as a value can be; every other one is a header. */
     private static final java.util.BitSet LARGE_TYPES = new java.util.BitSet(256);
 
-    /** As much as PostgreSQL will buffer for a message that carries a value. */
-    private static final int LARGE_MESSAGE_LIMIT = 0x3FFFFFFE;
+    /**
+     * The one message that legitimately carries unbounded data: COPY FROM STDIN rows. A client
+     * declaring this length and then dribbling bytes used to make the decoder buffer up to 1GB
+     * per connection indefinitely.
+     */
+    private static final int COPY_DATA_LIMIT = 0x3FFFFFFE;
+
+    /** SQL text, parameter values and function arguments fit comfortably below this. */
+    private static final int VALUE_MESSAGE_LIMIT = 16 * 1024 * 1024;
 
     /** And for one that only says what to do next. */
     private static final int SMALL_MESSAGE_LIMIT = 10000;
@@ -169,7 +176,9 @@ public class PgWireDecoder extends ByteToMessageDecoder {
 
     /** How much of a body PostgreSQL will hold for a message of this type. */
     private static int limitFor(byte type) {
-        return LARGE_TYPES.get(type & 0xFF) ? LARGE_MESSAGE_LIMIT : SMALL_MESSAGE_LIMIT;
+        char c = (char) (type & 0xFF);
+        if (c == 'd') return COPY_DATA_LIMIT;
+        return LARGE_TYPES.get(type & 0xFF) ? VALUE_MESSAGE_LIMIT : SMALL_MESSAGE_LIMIT;
     }
 
     /** Say nothing and let the connection go, which is what PG does with an unreadable header. */

@@ -649,11 +649,16 @@ class DdlParser {
                                 new AlterTableStmt.SetSchema(newSchema)), viewIfExists)
                         .withWrittenKind("materialized view");
             }
+            // SET WITHOUT CLUSTER is a table action, not a WITH-options clause. Consuming SET
+            // before checking for the opening paren left parseAlterActionList facing a bare
+            // WITHOUT, which it reported as a syntax error.
+            int beforeSet = parser.position();
             if (parser.matchKeyword("SET") && parser.check(TokenType.LEFT_PAREN)) {
                 Map<String, String> opts = parseViewWithOptions();
                 return new AlterViewStmt(writtenView, null, viewIfExists,
                         AlterViewStmt.Action.SET_OPTIONS, opts, true);
             }
+            parser.resetPosition(beforeSet);
             // Whatever else the statement says is an ALTER TABLE action about the same relation,
             // and that path already knows which actions a materialized view takes and which it
             // refuses. Consuming the rest here accepted every one of them, nonsense included.

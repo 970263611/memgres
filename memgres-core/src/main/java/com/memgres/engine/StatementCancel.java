@@ -33,7 +33,39 @@ public final class StatementCancel {
 
     private static final ThreadLocal<Token> CURRENT = new ThreadLocal<Token>();
 
+    /**
+     * The token bound to each executing thread, so a client CancelRequest delivered from a
+     * different thread can set the flag directly. Interrupting the thread instead used to leak
+     * into the next statement whenever the interrupt landed after the current one had finished.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Thread, Token> BY_THREAD =
+            new java.util.concurrent.ConcurrentHashMap<Thread, Token>();
+
+    /**
+     * Guards binding together with delivery so an interrupt can only land while the token it was
+     * aimed at is still the one bound to the thread. EventLoop threads are shared between
+     * connections; without this lock a cancel arriving just as a statement finished could wake
+     * the innocent statement the thread went on to run.
+     */
+    private static final Object BIND_LOCK = new Object();
+
     private StatementCancel() {}
+
+    /**
+     * Ask the statement running on {@code thread} to stop. The interrupt that wakes a sleeping
+     * or lock-waiting statement is delivered under the same lock as {@link #bind}, so it cannot
+     * escape onto a statement that started after this one ended.
+     */
+    public static void requestCancel(Thread thread, String reason) {
+        if (thread == null) return;
+        synchronized (BIND_LOCK) {
+            Token token = BY_THREAD.get(thread);
+            if (token != null) {
+                token.request(reason);
+                thread.interrupt();
+            }
+        }
+    }
 
     static Token current() {
         return CURRENT.get();
@@ -41,10 +73,19 @@ public final class StatementCancel {
 
     /** Bind (or, with null, unbind) the token the current thread's statement is cancelled through. */
     static void bind(Token token) {
-        if (token == null) {
-            CURRENT.remove();
-        } else {
-            CURRENT.set(token);
+        Thread thread = Thread.currentThread();
+        synchronized (BIND_LOCK) {
+            if (token == null) {
+                CURRENT.remove();
+                BY_THREAD.remove(thread);
+            } else {
+                CURRENT.set(token);
+                BY_THREAD.put(thread, token);
+                // A CancelRequest for the previous statement can land between its cleanup and
+                // this bind. Clear the flag here, under the same lock delivery uses, so none of
+                // it carries over to the statement now starting.
+                Thread.interrupted();
+            }
         }
     }
 

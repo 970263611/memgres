@@ -15,8 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * Memgres instance and validates transaction semantics: visibility, rollback effects,
  * concurrent DML, DDL transactionality, sequence atomicity, and state independence.
  *
- * Note: Memgres uses a shared-state undo-log model (no MVCC), so uncommitted changes
- * ARE visible to other connections (dirty reads). Tests document this behavior.
+ * Note: Memgres uses a shared-state undo-log model with per-session MVCC visibility.
+ * Uncommitted row changes and DDL are hidden from other sessions; tests document this.
  */
 class MultiConnectionTransactionTest {
 
@@ -522,8 +522,16 @@ class MultiConnectionTransactionTest {
             s1.execute("INSERT INTO view_base VALUES (1, 'a'), (2, 'b')");
             s1.execute("BEGIN");
             s1.execute("CREATE VIEW view_txn AS SELECT * FROM view_base WHERE id = 1");
-            // c2 can query the view
-            assertEquals("a", query1(s2, "SELECT val FROM view_txn"));
+            // c2 cannot see a view another session created in a still-open transaction.
+            // PostgreSQL hides uncommitted DDL from other sessions; the relation only appears
+            // once the creating transaction commits.
+            try {
+                s2.executeQuery("SELECT val FROM view_txn");
+                fail("View created in an open transaction must not be visible to another session");
+            } catch (SQLException expected) {
+                assertTrue("42P01".equals(expected.getSQLState()),
+                        "expected 42P01, got " + expected.getSQLState());
+            }
             s1.execute("ROLLBACK");
             // View should be gone
             try {

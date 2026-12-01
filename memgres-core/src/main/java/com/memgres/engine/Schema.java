@@ -30,11 +30,17 @@ public class Schema {
     }
 
     public Table getTable(String name) {
-        Table table = tables.get(name);
-        // A relation another session has dropped inside a transaction that is still open has not
-        // gone anywhere yet: that transaction may roll back, and until it ends the relation is
-        // still there for everyone else.
+        // A relation another session created inside a transaction that is still open does not
+        // exist yet for this session; the visible() filter hides it the same way getTables()
+        // does. A relation another session dropped in an open transaction has not gone anywhere
+        // yet, so droppedButUncommitted adds it back until that transaction ends.
+        Table table = Database.visible(tables).get(name);
         return table != null ? table : droppedButUncommitted(name);
+    }
+
+    /** The table of this name whether or not its creator's transaction has committed. */
+    Table rawTable(String name) {
+        return tables.get(name);
     }
 
     public void addTable(Table table) {

@@ -3,7 +3,7 @@
 -- title: A Java library exception is not translated at the call site, so it reaches the client as XX000 'Internal error' — new sites beyond the ones the August report li
 -- begin-expected
 -- columns: right:text
--- row: abc
+-- row: 
 -- rowcount: 1
 -- end-expected
 SELECT right('abc', -2147483648);

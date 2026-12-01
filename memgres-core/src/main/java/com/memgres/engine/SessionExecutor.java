@@ -637,6 +637,16 @@ class SessionExecutor {
             String user = stmt.value();
             if (user != null && !user.equalsIgnoreCase("DEFAULT") && !user.equalsIgnoreCase("NONE")) {
                 requireRole(user, "session_authorization");
+                // Changing session authorization changes the session user, which is the identity
+                // every later privilege check runs as. PostgreSQL confines that to superusers;
+                // otherwise any connecting role could name postgres and inherit its rights. A
+                // role naming itself is a no-op and stays legal for everyone.
+                boolean self = user.equalsIgnoreCase(executor.currentRole())
+                        || user.equalsIgnoreCase(executor.sessionUser());
+                if (!self && !executor.bypassesPrivilegeChecks(executor.sessionUser())) {
+                    throw new MemgresException("permission denied to set session authorization \""
+                            + user + "\"", "42501");
+                }
                 if (guc != null) {
                     guc.set("session_authorization", user);
                     // SET SESSION AUTHORIZATION also resets ROLE to the new session user
@@ -2182,10 +2192,12 @@ class SessionExecutor {
     QueryResult executeGrant(GrantStmt s) {
         // One statement may name several objects, and says the same thing about each of them.
         if (!s.moreObjects().isEmpty()) {
+            executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
             QueryResult last = null;
             for (GrantStmt one : s.perObject()) last = executeGrant(one);
             return last;
         }
+        executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
         // Validate GRANTED BY grantor matches current user
         if (s.grantor() != null) {
             String currentUser = executor.sessionUser();
@@ -2506,10 +2518,12 @@ class SessionExecutor {
     QueryResult executeRevoke(RevokeStmt s) {
         // One statement may name several objects, and says the same thing about each of them.
         if (!s.moreObjects().isEmpty()) {
+            executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
             QueryResult last = null;
             for (RevokeStmt one : s.perObject()) last = executeRevoke(one);
             return last;
         }
+        executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
         if (s.isRoleGrant()) {
             // Taking a membership away names the same two roles granting one does, and both
             // have to be roles for there to be a membership between them.
@@ -3850,6 +3864,18 @@ class SessionExecutor {
 
     // ---- Cursors ----
 
+    private static boolean cursorQueryHasFrom(Statement query) {
+        if (query instanceof SelectStmt) {
+            List<SelectStmt.FromItem> from = ((SelectStmt) query).from();
+            return from != null && !from.isEmpty();
+        }
+        if (query instanceof SetOpStmt) {
+            SetOpStmt set = (SetOpStmt) query;
+            return cursorQueryHasFrom(set.left()) || cursorQueryHasFrom(set.right());
+        }
+        return false;
+    }
+
     QueryResult executeDeclareCursor(DeclareCursorStmt stmt) {
         // The query is analysed before anything else is asked: PostgreSQL reads the statement
         // through before it decides what to do with it, so a DECLARE naming a relation that is
@@ -3871,8 +3897,11 @@ class SessionExecutor {
                  + " FOR " + SqlUnparser.toSql(stmt.query()));
         final List<Object[]> rows = new ArrayList<Object[]>();
         final List<Column> columns = new ArrayList<Column>();
+        // PG reports a cursor declared without SCROLL/NO SCROLL as scrollable whenever its
+        // query reads a relation; a constant query such as SELECT 1 is not scrollable.
+        boolean effectiveScroll = stmt.scroll || (!stmt.explicitNoScroll && cursorQueryHasFrom(stmt.query()));
         final Session.CursorState cursor = new Session.CursorState(stmt.name(), columns, rows,
-                queryText, stmt.withHold, stmt.binary, stmt.scroll, stmt.explicitNoScroll);
+                queryText, stmt.withHold, stmt.binary, effectiveScroll, stmt.explicitNoScroll);
         cursor.filledBy(new Runnable() {
             @Override
             public void run() {

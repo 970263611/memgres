@@ -4,7 +4,6 @@ inv1/067.sql 83313da5b8bc
 inv1/101.sql b680d1550ceb
 inv1/117.sql 24fba42cff29
 inv2/022.sql 9e4c2aeea827
-inv2/035.sql 3b9d3c15908f
 inv2/072.sql 22bd15119ab3
 inv2/092.sql c4aef7c3e5d3
 inv2/092.sql eac3e42f8d70
@@ -26,7 +25,6 @@ review/explain/root-cause-5-the-option-driven-plan-lines-are-constants.sql d86e7
 review/explain/root-cause-7-explain-performs-no-parse-analysis-the-only.sql c5d956a8f49e
 review/joins-ctes-subqueries-and-the-ddl-that-c/root-cause-4-with-is-executed-without-the-analysis-postg.sql 53cc22c509e7
 review/joins-ctes-subqueries-and-the-ddl-that-c/root-cause-4-with-is-executed-without-the-analysis-postg.sql b8670caaef8e
-review/json-jsonb-jsonpath-and-sql-json/root-cause-8-jsonb-is-compared-as-text.sql 3b9d3c15908f
 review/listen-notify-advisory-locks-and-discard/root-cause-8-the-advisory-lock-key-is-whatever-coercion.sql 99ca9c545c91
 review/prepare-execute-do-and-call/root-cause-12-role-is-a-guc-string-not-a-role-reference.sql 469940a196ba
 review/prepare-execute-do-and-call/root-cause-12-role-is-a-guc-string-not-a-role-reference.sql 5741fc0aa28e

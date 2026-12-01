@@ -348,12 +348,23 @@ class DmlExecutor {
      * cannot last.
      */
     private void rejectMaterializedViewWrite(String tableName) {
+        rejectMaterializedViewWrite(tableName, false);
+    }
+
+    /**
+     * MERGE names the same relation as the other writes but PostgreSQL refuses it for a different
+     * reason, and says so with a different class: the feature is not supported on that relation
+     * (0A000), not that the write targeted the wrong kind of object (42809).
+     */
+    private void rejectMaterializedViewWrite(String tableName, boolean merge) {
         if (tableName == null) return;
         String bare = tableName.contains(".")
                 ? tableName.substring(tableName.lastIndexOf('.') + 1) : tableName;
         Database.ViewDef view = executor.database.getView(bare);
         if (view != null && view.materialized()) {
-            throw new MemgresException("cannot change materialized view \"" + bare + "\"", "42809");
+            throw merge
+                    ? new MemgresException("cannot execute MERGE on relation \"" + bare + "\"", "0A000")
+                    : new MemgresException("cannot change materialized view \"" + bare + "\"", "42809");
         }
     }
 
@@ -3857,7 +3868,10 @@ class DmlExecutor {
         allRows = executor.filterByViewQuals(viewQuals, table, allRows);
         java.util.function.Predicate<Object[]> deleteWouldHaveTaken = null;
         String deleteSnapshotKey = schemaName + "." + stmt.table();
-        if (executor.session != null && tablesToScan.size() == 1) {
+        // The snapshot check applies to every DELETE, partitioned or not. Limiting it to a
+        // single table let a transaction on a snapshot watch another session delete the very
+        // row it was shown, then answer "0 rows" instead of ending on a serialization failure.
+        if (executor.session != null) {
             String snapshotKey = deleteSnapshotKey;
             boolean deleteJoins = stmt.using() != null && !stmt.using().isEmpty();
             deleteWouldHaveTaken = qualificationOverLostRow(table, stmt.alias(), stmt.where(),
@@ -4463,7 +4477,7 @@ class DmlExecutor {
         // refused just the same.
         checkReadOnly("MERGE");
         String schemaName = stmt.schema() != null ? stmt.schema() : executor.defaultSchema();
-        rejectMaterializedViewWrite(stmt.targetTable());
+        rejectMaterializedViewWrite(stmt.targetTable(), true);
         // A MERGE onto a view that cannot take it is refused by the action it wanted to perform,
         // not by INSERT: a MERGE whose only arm is an UPDATE reports "cannot update view". No rule
         // can stand in for a MERGE, so the advice it is given names a trigger and nothing else.
@@ -5978,6 +5992,18 @@ class DmlExecutor {
     void computeVirtualColumnsForOutput(List<RowContext> contexts,
                                         java.util.function.Supplier<Set<String>> read,
                                         Set<String> leftToRelation) {
+        if (contexts.isEmpty()) return;
+        // Every row of one scan is bound to the same relations, so a relation with no VIRTUAL
+        // column cannot acquire one on a later row. Looking only at the first row's tables keeps
+        // a series that is worked out as it is read from being walked here in full just to
+        // discover there is nothing to fill -- count(*) over a twenty-million-row series used to
+        // build all twenty million rows before it could take their size.
+        boolean anyVirtual = false;
+        for (RowContext.TableBinding binding : contexts.get(0).getBindings()) {
+            Table table = binding.table();
+            if (table != null && hasVirtualColumns(table)) { anyVirtual = true; break; }
+        }
+        if (!anyVirtual) return;
         Set<String> named = null;
         Set<Object[]> filled = null;
         for (RowContext ctx : contexts) {

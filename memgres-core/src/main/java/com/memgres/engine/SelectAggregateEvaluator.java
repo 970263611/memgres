@@ -630,6 +630,13 @@ class SelectAggregateEvaluator {
                 }
             }
             final Map<Object[], Object[]> finalOrderByValues = orderByValues;
+            // A grouped ORDER BY key is still the column it was written as: its declared
+            // collation has to travel past grouping, or text COLLATE "C" is ordered by the
+            // database's locale instead of byte-wise.
+            final List<String> orderCollations = new ArrayList<>();
+            for (SelectStmt.OrderByItem item : resolvedOrderBy) {
+                orderCollations.add(executor.exprEvaluator.orderKeyCollation(item.expr(), baseBindings));
+            }
             resultRows.sort((a, b) -> {
                 for (int oi = 0; oi < resolvedOrderBy.size(); oi++) {
                     SelectStmt.OrderByItem item = resolvedOrderBy.get(oi);
@@ -656,7 +663,7 @@ class SelectAggregateEvaluator {
                         else return nullsFirst ? 1 : -1;
                     }
 
-                    int cmp = executor.compareValues(va, vb);
+                    int cmp = compareAggregateText(va, vb, orderCollations.get(oi));
                     if (item.descending()) cmp = -cmp;
                     if (cmp != 0) return cmp;
                 }
@@ -1059,22 +1066,22 @@ class SelectAggregateEvaluator {
                         if (f == null) { results.add(null); continue; }
                         double fv = percentileFraction(f);
                         if (vals.isEmpty()) { results.add(null); continue; }
-                        if (vals.size() == 1) { results.add(vals.get(0)); continue; }
+                        if (vals.size() == 1) { results.add(continuousResult(vals.get(0))); continue; }
                         double pos = fv * (vals.size() - 1);
                         int lo = (int) Math.floor(pos);
                         int hi = (int) Math.ceil(pos);
-                        if (lo == hi) { results.add(vals.get(lo)); continue; }
+                        if (lo == hi) { results.add(continuousResult(vals.get(lo))); continue; }
                         results.add(interpolate(vals.get(lo), vals.get(hi), pos - lo));
                     }
                     return results;
                 }
                 double fraction = percentileFraction(fractionObj);
                 if (vals.isEmpty()) return null;
-                if (vals.size() == 1) return vals.get(0);
+                if (vals.size() == 1) return continuousResult(vals.get(0));
                 double pos = fraction * (vals.size() - 1);
                 int lower = (int) Math.floor(pos);
                 int upper = (int) Math.ceil(pos);
-                if (lower == upper) return vals.get(lower);
+                if (lower == upper) return continuousResult(vals.get(lower));
                 return interpolate(vals.get(lower), vals.get(upper), pos - lower);
             }
             case "mode": {
@@ -1240,6 +1247,19 @@ class SelectAggregateEvaluator {
      * is not a fixed number of days. Reading one as a double made every one of them zero, so a
      * median of one hour and three hours came back as 0 rather than two hours.
      */
+    /**
+     * A continuous percentile drops the scale its input held. When the fraction lands exactly on
+     * a row, the row's stored value would otherwise be handed back untouched: a numeric(10,2)
+     * value of 17.50 came back as 17.50 where PostgreSQL's percentile_cont answers 17.5. The
+     * discrete percentile keeps the stored value; only the continuous one normalises it.
+     */
+    private static Object continuousResult(Object value) {
+        if (value instanceof java.math.BigDecimal) {
+            return ((java.math.BigDecimal) value).stripTrailingZeros();
+        }
+        return value;
+    }
+
     private Object interpolate(Object low, Object high, double weight) {
         if (low instanceof java.time.LocalTime && high instanceof java.time.LocalTime) {
             return interpolate(TypeCoercion.toInterval(low), TypeCoercion.toInterval(high), weight);
@@ -1559,6 +1579,20 @@ class SelectAggregateEvaluator {
         switch (name) {
             case "count": {
                 if (fn.star()) {
+                    // A generated series is produced lazily. Taking its size alone skips the
+                    // row production a real scan performs, which let COUNT(*) finish under a
+                    // statement_timeout that PostgreSQL spends generating the same rows and
+                    // hits. Walk a function result once so the per-row cancellation poll runs.
+                    if (!group.isEmpty()) {
+                        java.util.List<RowContext.TableBinding> bindings = group.get(0).getBindings();
+                        boolean generated = !bindings.isEmpty()
+                                && bindings.get(0).table() != null
+                                && bindings.get(0).table().isFunctionResult();
+                        if (generated) {
+                            int rows = group.size();
+                            for (int i = 1; i < rows; i++) group.get(i);
+                        }
+                    }
                     return (long) group.size();
                 }
                 Expression arg = fn.args().get(0);
@@ -1700,20 +1734,26 @@ class SelectAggregateEvaluator {
             case "min": {
                 if (group.isEmpty()) return null;
                 Expression arg = fn.args().get(0);
+                String collation = executor.exprEvaluator.orderKeyCollation(
+                        arg, group.get(0).getBindings());
                 Object min = null;
                 for (RowContext ctx : group) {
                     Object val = executor.evalExpr(arg, ctx);
-                    if (val != null && (min == null || executor.compareValues(val, min) < 0)) min = val;
+                    if (val == null) continue;
+                    if (min == null || compareAggregateText(val, min, collation) < 0) min = val;
                 }
                 return min;
             }
             case "max": {
                 if (group.isEmpty()) return null;
                 Expression arg = fn.args().get(0);
+                String collation = executor.exprEvaluator.orderKeyCollation(
+                        arg, group.get(0).getBindings());
                 Object max = null;
                 for (RowContext ctx : group) {
                     Object val = executor.evalExpr(arg, ctx);
-                    if (val != null && (max == null || executor.compareValues(val, max) > 0)) max = val;
+                    if (val == null) continue;
+                    if (max == null || compareAggregateText(val, max, collation) > 0) max = val;
                 }
                 return max;
             }
@@ -2703,10 +2743,17 @@ class SelectAggregateEvaluator {
                                 ? item.nullsFirst().booleanValue() : item.descending();
                         return (va == null) == nullsFirst ? -1 : 1;
                     }
-                    int cmp = keyTypes.get(idx) == DataType.JSONB
-                            && va instanceof String && vb instanceof String
-                            ? JsonOperations.compareJsonb((String) va, (String) vb)
-                            : executor.compareValues(va, vb);
+                    DataType keyType = keyTypes.get(idx);
+                    int cmp;
+                    if (keyType == DataType.NAME && va instanceof String && vb instanceof String) {
+                        // PostgreSQL's name type carries the C collation.
+                        cmp = ((String) va).compareTo((String) vb);
+                    } else if (keyType == DataType.JSONB
+                            && va instanceof String && vb instanceof String) {
+                        cmp = JsonOperations.compareJsonb((String) va, (String) vb);
+                    } else {
+                        cmp = executor.compareValues(va, vb);
+                    }
                     if (item.descending()) cmp = -cmp;
                     if (cmp != 0) return cmp;
                 }
@@ -2949,6 +2996,19 @@ class SelectAggregateEvaluator {
         } else {
             sb.append("\"").append(s.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"");
         }
+    }
+
+    /**
+     * MIN and MAX compare strings with the collation of their argument, not with the default
+     * text collation. A column declared {@code text COLLATE "C"} answers with the byte-wise
+     * minimum even when the database's default ordering is locale aware.
+     */
+    private int compareAggregateText(Object a, Object b, String collation) {
+        if (collation != null && a instanceof String && b instanceof String) {
+            return TypeCoercion.compareStringsWithCollation((String) a, (String) b,
+                    TypeCoercion.localeOfCollation(executor.database, collation));
+        }
+        return executor.compareValues(a, b);
     }
 
 }

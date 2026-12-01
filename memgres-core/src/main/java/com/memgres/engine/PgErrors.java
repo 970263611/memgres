@@ -58,8 +58,11 @@ public final class PgErrors {
         if (cause != null && cause != t && cause instanceof MemgresException) {
             return (MemgresException) cause;
         }
-        String detail = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-        return new MemgresException("Internal error: " + detail, "XX000");
+        // The throwable is an engine defect: its Java type and message describe internal fields,
+        // classes and paths the client has no business seeing. The caller logs the throwable
+        // before translating, so the detail stays available to an operator; only a fixed wording
+        // goes on the wire. Keep the prefix PG uses for XX000 so drivers classify it correctly.
+        return new MemgresException("Internal error", "XX000");
     }
 
     /** {@code 54001} — recursion went deeper than the engine will follow. */

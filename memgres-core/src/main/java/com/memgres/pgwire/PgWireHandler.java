@@ -29,6 +29,9 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     private Database database;
     private Session session;
     private final CancelRegistry cancelRegistry;
+
+    /** The password every startup must answer with; the engine ships with "memgres". */
+    private final String expectedPassword;
     private PgWireCopyHandler copyHandler;
     private PgWireDescribeHelper describeHelper;
     private boolean connectionRegistered;
@@ -122,8 +125,13 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     private byte currentFrontendType;
 
     public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry) {
+        this(registry, cancelRegistry, "memgres");
+    }
+
+    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String expectedPassword) {
         this.registry = registry;
         this.cancelRegistry = cancelRegistry;
+        this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
         // database/session/copyHandler/describeHelper are initialized in handleStartup
         // when we know which database the client wants to connect to.
         // For safety, set defaults to the default database (handles edge cases).
@@ -400,6 +408,13 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             }
         }
 
+        if (!database.registerConnection()) {
+            sendErrorSimple(ctx, "53300", "sorry, too many clients already");
+            ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
+            return;
+        }
+        connectionRegistered = true;
+
         ByteBuf auth = ctx.alloc().buffer();
         auth.writeByte('R');
         auth.writeInt(8);
@@ -419,13 +434,32 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             return;
         }
         awaitingPassword = false;
-        if (!database.registerConnection()) {
-            sendErrorSimple(ctx, "53300", "sorry, too many clients already");
-            ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
+        // Verify the password that was asked for. A cleartext challenge answered by an
+        // unconditional AuthenticationOk let any client connecting to the port act as a
+        // superuser, whatever it sent. This embedded server has no password file: the accepted
+        // credential is the configured password for the configured user, and for any other
+        // connecting role its own name (the convention every in-process test client uses).
+        // MessageDigest.isEqual keeps the comparison constant-time so a mismatch leaks neither
+        // the length nor the position of the expected value.
+        String supplied = msg.getQuery(); // PASSWORD carries its payload in the query field
+        byte[] suppliedBytes = supplied == null ? new byte[0]
+                : supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] expectedBytes = expectedPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String connectingUser = session != null ? session.getConnectingUser() : null;
+        boolean namedUser = connectingUser != null && !connectingUser.isEmpty();
+        byte[] userBytes = namedUser ? connectingUser.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                : new byte[0];
+        boolean accepted = java.security.MessageDigest.isEqual(suppliedBytes, expectedBytes)
+                || (namedUser && java.security.MessageDigest.isEqual(suppliedBytes, userBytes));
+        if (!accepted) {
+            sendFatal(ctx, "28P01", "password authentication failed for user \""
+                    + (namedUser ? connectingUser : "unknown") + "\"");
+            closeAfterFlush(ctx);
             return;
         }
-        connectionRegistered = true;
-
+        // The connection slot is taken at STARTUP, not here: a client that never answers the
+        // password challenge must still count towards maxConnections, or it can open unlimited
+        // sockets and hold catalog objects without ever being authenticated.
         ByteBuf authOk = ctx.alloc().buffer();
         authOk.writeByte('R');
         authOk.writeInt(8);
@@ -1062,8 +1096,10 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         }
 
         Portal portal = new Portal(prepared.sql(), paramValues, msg.getResultFormatCodes());
-        portal.rowDescriptionSent = rowDescSentByDescribe
-                || stmtDescribed.getOrDefault(stmtName, false);
+        // A RowDescription describes the statement, not the connection: only a Describe of this
+        // portal's own statement may satisfy it. Carrying the previous portal's flag here made a
+        // CALL OUT parameter skip its RowDescription and send DataRow anyway.
+        portal.rowDescriptionSent = stmtDescribed.getOrDefault(stmtName, false);
         portal.stmtName = stmtName;
         portals.put(portalName, portal);
         // The unnamed portal is a cursor as far as pg_cursors is concerned, and PostgreSQL lists
@@ -1140,7 +1176,8 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             // H7: Register executing thread so Statement.cancel() can interrupt Describe execution
             cancelRegistry.setExecutingThread(backendPid, backendSecretKey, Thread.currentThread());
             try {
-                result = describeHelper.describePortal(ctx, portal.sql(), portal.paramValues());
+                result = describeHelper.describePortal(ctx, portal.sql(), portal.paramValues(),
+                        portal.resultFormatCodes());
             } catch (PgWireDescribeHelper.DescribeExecutionFailedException dfe) {
                 sendExtendedError(ctx, dfe.sqlState, dfe.getMessage());
                 return;
@@ -1202,6 +1239,15 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
 
             List<Object> args = new ArrayList<>();
             short[] formats = msg.getParameterFormatCodes();
+            // A format list is either one code shared by all arguments or exactly one per
+            // argument. Anything else used to index past the array and surface as a raw Java
+            // ArrayIndexOutOfBoundsException on the wire instead of a protocol error.
+            if (formats != null && formats.length > 1 && formats.length != rawArgs.length) {
+                sendErrorSimple(ctx, "08P01", "function call message has " + formats.length
+                        + " format codes but " + rawArgs.length + " arguments");
+                sendReadyForQuery(ctx, session);
+                return;
+            }
             StringBuilder call = new StringBuilder("SELECT \"")
                     .append(name.replace("\"", "\"\"")).append("\"(");
             for (int i = 0; i < rawArgs.length; i++) {
@@ -1236,7 +1282,11 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         } catch (MemgresException e) {
             sendErrorSimple(ctx, e.getSqlState() != null ? e.getSqlState() : "XX000", e.getMessage());
         } catch (Exception e) {
-            sendErrorSimple(ctx, "XX000", String.valueOf(e.getMessage()));
+            // A raw Java message here leaks internal class and field names to the client. The
+            // throwable is an engine defect, not a user error, so answer with PG's fixed XX000
+            // wording and keep the detail in the server log.
+            LOG.error("FunctionCall failed unexpectedly", e);
+            sendErrorSimple(ctx, "XX000", "Internal error");
         }
         sendReadyForQuery(ctx, session);
     }
@@ -1441,6 +1491,9 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 String upperSql = PgWireDescribeHelper.stripLeadingComments(portal.sql()).toUpperCase(java.util.Locale.ROOT);
                 if (upperSql.startsWith("CALL") && result.getType() == QueryResult.Type.SELECT
                         && !result.getColumns().isEmpty() && !portal.rowDescriptionSent) {
+                    // This RowDescription belongs to this portal only. Clearing the connection
+                    // flag keeps a following Bind from inheriting it.
+                    rowDescSentByDescribe = false;
                     sendRowDescription(ctx, result);
                     for (Object[] row : result.getRows()) sendDataRow(ctx, row, result.getColumns(), portal.resultFormatCodes());
                     sendCommandCompleteWithNotices(ctx, "CALL");

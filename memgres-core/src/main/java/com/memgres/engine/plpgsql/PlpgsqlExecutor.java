@@ -753,6 +753,28 @@ public class PlpgsqlExecutor {
                 break; // VARIADIC is always the last param
             } else if (argIdx < args.size()) {
                 val = args.get(argIdx);
+                // A composite parameter arrives as PostgreSQL's text form, (f1,f2). A SQL body
+                // that reads p.first_name needs the field map: substituting the text left a dot
+                // after a quoted string, which the SQL parser reported as a syntax error. Split
+                // the value by the declared type's fields the same way a field read does.
+                if (val instanceof String && p.typeName() != null
+                        && database.isCompositeType(p.typeName().trim())) {
+                    String text = ((String) val).trim();
+                    if (text.startsWith("(") && text.endsWith(")")) {
+                        List<com.memgres.engine.parser.ast.CreateTypeStmt.CompositeField> fields =
+                                database.getRowType(p.typeName().trim());
+                        AstExecutor.PgRow parsed = astExecutor.parseCompositeToRow(
+                                text, p.typeName().trim());
+                        if (fields != null && !fields.isEmpty() && parsed != null) {
+                            java.util.Map<String, Object> composite = new java.util.LinkedHashMap<>();
+                            for (int f = 0; f < fields.size(); f++) {
+                                composite.put(fields.get(f).name().toLowerCase(java.util.Locale.ROOT),
+                                        f < parsed.values().size() ? parsed.values().get(f) : null);
+                            }
+                            val = composite;
+                        }
+                    }
+                }
                 // For array (List) parameters, wrap as typed array literal so that
                 // substituteVariables produces valid SQL (especially for empty arrays
                 // where ARRAY[] without a type cast causes "cannot determine type of empty array")
@@ -4453,9 +4475,13 @@ public class PlpgsqlExecutor {
                     // Don't substitute if preceded by dot (it's a field access like table.column)
                     // Don't substitute if inside INSERT column list (these are column names, not variables)
                     // Don't substitute table names/aliases or UPDATE SET target columns
-                    // Don't substitute output-only variables (OUT params of RETURNS TABLE functions)
                     // Also don't substitute common SQL keywords that happen to match variable names
-                    if (!isPrecededByDot && !isInInsertColList && !isOutputOnly
+                    // OUT parameters of RETURNS TABLE are still variables for name-resolution
+                    // purposes: PG reports 42702 when one shares a name with a column in the
+                    // statement (e.g. RETURN QUERY SELECT id FROM items in a TABLE(id int)
+                    // function). They must take part in ambiguity detection; only the value
+                    // substitution is suppressed below.
+                    if (!isPrecededByDot && !isInInsertColList
                             && !scan.protectedTokens.contains(i)
                             && isSubstitutableVariable(t.value(), scope,
                                     i + 1 < tokens.size()
@@ -4493,6 +4519,12 @@ public class PlpgsqlExecutor {
                                 appendTokenToSb(sb, t);
                                 continue;
                             }
+                        }
+                        if (isOutputOnly) {
+                            // An OUT parameter is never substituted by value in the body; when
+                            // it does not collide with a column it simply names the column.
+                            appendTokenToSb(sb, t);
+                            continue;
                         }
                         Object val = scope.get(t.value());
                         // Handle String[] with direct subscript: TG_ARGV[0]

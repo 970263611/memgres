@@ -1428,9 +1428,16 @@ class CatalogueTextAndRuleLifecycleTest {
 
     @Test
     void nothingElseIsRefusedByTheScanThatGuardsAnAttributeType() throws Exception {
-        // A view over the type is not a relation that holds values of it.
+        // PG18 refuses ALTER TYPE when a view's stored rule names the type in a cast.
         exec("CREATE TYPE ctl_vt AS (x int)");
         exec("CREATE VIEW ctl_vw AS SELECT c FROM (SELECT NULL::ctl_vt AS c) s");
+        assertTrue(messageOf("ALTER TYPE ctl_vt ALTER ATTRIBUTE x TYPE text")
+                .contains("because view \"ctl_vw\" uses it"));
+        assertEquals("x=integer", scalar("SELECT string_agg(a.attname || '='"
+                + " || format_type(a.atttypid, a.atttypmod), ' ' ORDER BY a.attnum)"
+                + " FROM pg_attribute a JOIN pg_type t ON t.typrelid = a.attrelid"
+                + " WHERE t.typname = 'ctl_vt' AND a.attnum > 0"));
+        exec("DROP VIEW ctl_vw");
         exec("ALTER TYPE ctl_vt ALTER ATTRIBUTE x TYPE text");
         assertEquals("x=text", scalar("SELECT string_agg(a.attname || '='"
                 + " || format_type(a.atttypid, a.atttypmod), ' ' ORDER BY a.attnum)"
@@ -4401,11 +4408,11 @@ class CatalogueTextAndRuleLifecycleTest {
                         + "  WHERE (ctr_d.i = old.i);",
                 scalar("SELECT definition FROM pg_rules WHERE rulename = 'ctr_r1'"));
 
-        // ONLY is kept; an alias is kept and the AS that introduced it is not.
+        // ONLY is kept; PG18 deparse keeps the AS that introduced an alias.
         exec("CREATE RULE ctr_r2 AS ON DELETE TO ctr_k DO ALSO"
                 + " DELETE FROM ONLY ctr_d AS z WHERE z.i = old.i");
         assertEquals("CREATE RULE ctr_r2 AS\n"
-                        + "    ON DELETE TO public.ctr_k DO  DELETE FROM ONLY ctr_d z\n"
+                        + "    ON DELETE TO public.ctr_k DO  DELETE FROM ONLY ctr_d AS z\n"
                         + "  WHERE (z.i = old.i);",
                 scalar("SELECT definition FROM pg_rules WHERE rulename = 'ctr_r2'"));
 
@@ -5070,11 +5077,12 @@ class CatalogueTextAndRuleLifecycleTest {
                         + "  WHERE (z.i = ctrqry_d.i);",
                 scalar("SELECT definition FROM pg_rules WHERE rulename = 'ctrqry_r02'"));
 
-        // Both aliases are kept and neither AS that introduced one is.
+        // Both aliases are kept and PG18 deparse writes the UPDATE alias with AS but the
+        // FROM alias without.
         exec("CREATE RULE ctrqry_r27 AS ON UPDATE TO ctrqry_t DO ALSO"
                 + " UPDATE ctrqry_d d SET j = k.j FROM ctrqry_k k WHERE k.i = d.i AND d.j > 0");
         assertEquals("CREATE RULE ctrqry_r27 AS\n"
-                        + "    ON UPDATE TO public.ctrqry_t DO  UPDATE ctrqry_d d SET j = k.j\n"
+                        + "    ON UPDATE TO public.ctrqry_t DO  UPDATE ctrqry_d AS d SET j = k.j\n"
                         + "   FROM ctrqry_k k\n"
                         + "  WHERE ((k.i = d.i) AND (d.j > 0));",
                 scalar("SELECT definition FROM pg_rules WHERE rulename = 'ctrqry_r27'"));

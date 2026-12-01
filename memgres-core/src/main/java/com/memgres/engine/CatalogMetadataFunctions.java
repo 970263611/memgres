@@ -1869,7 +1869,12 @@ class CatalogMetadataFunctions {
         String baseName = regclassName.contains(".")
                 ? regclassName.substring(regclassName.indexOf('.') + 1)
                 : regclassName;
-        boolean schemaInSearchPath = resolvedSchemaRc == null || resolvedSchemaRc.equalsIgnoreCase("public");
+        // pg_catalog is searched implicitly before every entry of search_path, so a relation
+        // found there prints without a qualifier even though no GUC line names it. The same
+        // holds for public, which the catalog keeps as the default destination schema.
+        boolean schemaInSearchPath = resolvedSchemaRc == null
+                || resolvedSchemaRc.equalsIgnoreCase("public")
+                || resolvedSchemaRc.equalsIgnoreCase("pg_catalog");
         if (!schemaInSearchPath && executor.session != null) {
             String searchPathVal = executor.session.getGucSettings().get("search_path");
             if (searchPathVal != null) {

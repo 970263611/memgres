@@ -70,12 +70,7 @@ class PgWireValueFormatter {
         } else if (val instanceof LocalDate) {
             LocalDate ld = (LocalDate) val;
             String datestyle = guc != null ? guc.get("datestyle") : "ISO, MDY";
-            if (datestyle != null && datestyle.toLowerCase(java.util.Locale.ROOT).contains("german")) {
-                return ld.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"));
-            } else if (datestyle != null && datestyle.toLowerCase(java.util.Locale.ROOT).contains("sql")) {
-                return ld.format(DateTimeFormatter.ofPattern("MM/dd/yyyy"));
-            }
-            return com.memgres.engine.TypeCoercion.formatIsoDate(ld);
+            return com.memgres.engine.TypeCoercion.formatDate(ld, datestyle);
         } else if (val instanceof LocalDateTime) {
             LocalDateTime dt = (LocalDateTime) val;
             String datestyle = guc != null ? guc.get("datestyle") : "ISO, MDY";
@@ -434,11 +429,22 @@ class PgWireValueFormatter {
      *                {@code Misuse of castNonNull} crash in {@code PgResultSet.initSqlType}).
      */
     static void sendRowDescription(ByteBuf buf, List<Column> columns, Session session) {
+        sendRowDescription(buf, columns, session, null);
+    }
+
+    /**
+     * The same RowDescription with the format codes the portal asked Bind for. A Describe of a
+     * portal must advertise the formats its Execute will actually send; advertising text while
+     * sending binary made JDBC decode binary bytes as text.
+     */
+    static void sendRowDescription(ByteBuf buf, List<Column> columns, Session session,
+                                   short[] resultFormatCodes) {
         buf.writeByte('T');
         int lengthIdx = buf.writerIndex();
         buf.writeInt(0); // placeholder for length
         buf.writeShort(columns.size());
-        for (Column col : columns) {
+        for (int i = 0; i < columns.size(); i++) {
+            Column col = columns.get(i);
             writeCString(buf, col.getName());
             buf.writeInt(col.getTableOid());
             buf.writeShort(col.getAttNum());
@@ -446,7 +452,13 @@ class PgWireValueFormatter {
             buf.writeInt(columnTypeOid(colType, col, session));
             buf.writeShort(pgTypeSize(colType));
             buf.writeInt(pgTypeMod(col));
-            buf.writeShort(0); // format code (0 = text)
+            short format = 0; // text, the default for a statement Describe and for unspecified columns
+            if (resultFormatCodes != null && resultFormatCodes.length > 0) {
+                format = resultFormatCodes.length == 1
+                        ? resultFormatCodes[0]
+                        : (i < resultFormatCodes.length ? resultFormatCodes[i] : 0);
+            }
+            buf.writeShort(format);
         }
         buf.setInt(lengthIdx, buf.writerIndex() - lengthIdx);
     }

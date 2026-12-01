@@ -161,11 +161,33 @@ public class SqlVerifyHarness {
         List<String> statements = splitStatements(sql);
         List<StatementResult> results = new ArrayList<>();
 
+        boolean inCopyData = false;
         for (String rawStmt : statements) {
             String stmt = rawStmt.trim();
             if (stmt.isEmpty()) continue;
             // Skip pure comments
             if (isCommentOnly(stmt)) continue;
+
+            // COPY ... FROM STDIN uses the PostgreSQL copy protocol, not the extended query
+            // protocol a JDBC Statement speaks. Executing it leaves the connection in a broken
+            // COPY-in state (everything after fails with 08P01/08003), which poisons every
+            // later file in the suite. The data lines up to the \. terminator are not SQL at
+            // all. Skip both ends symmetrically: the copy itself and its inline data.
+            // Leading -- / /* */ comments are part of the statement text here, so strip
+            // them before deciding whether this is a COPY. Use a fresh split with comments
+            // removed, not isCommentOnly (which merely tests, never rewrites).
+            String codeOnly = Strs.lines(stmt)
+                    .filter(line -> !Strs.stripLeading(line).startsWith("--"))
+                    .reduce("", (a, b) -> a + " " + b).trim();
+            String upper = codeOnly.toUpperCase(java.util.Locale.ROOT);
+            if (upper.startsWith("COPY ") && upper.contains(" FROM STDIN")) {
+                inCopyData = true;
+                continue;
+            }
+            if (inCopyData) {
+                if ("\\.".equals(stmt)) inCopyData = false;
+                continue;
+            }
 
             results.add(executeStatement(conn, stmt));
         }

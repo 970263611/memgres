@@ -85,6 +85,13 @@ class ExprSpecialFormParser {
                     + "\n  Hint: Explicitly cast to the desired type, for example"
                     + " ARRAY[]::integer[].", ep.peek(), "42P18");
         }
+        // Mark a bare ARRAY[...] constructor. PostgreSQL refuses a subscript written directly on
+        // one (ARRAY[1,2,3][2] is a syntax error); a parenthesised array may be subscripted. The
+        // postfix parser reads this flag; enclosing parentheses clear it in parsePrimary.
+        if (arr instanceof ArrayExpr) {
+            ArrayExpr ae = (ArrayExpr) arr;
+            return new ArrayExpr(ae.elements(), ae.isRow(), ae.rowKeyword(), true);
+        }
         return arr;
     }
 

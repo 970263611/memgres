@@ -1974,18 +1974,28 @@ class FromResolver {
                 virtualTable.setDefinedColumnTypes(types.toArray(new String[0]));
                 bindings.add(new RowContext.TableBinding(virtualTable, alias, new Object[cols.size()]));
             } else {
-                // The shape describes an item that produced no row, so the type has to come from
-                // the call rather than from a value; text is only the fallback.
-                DataType known = functionResolver.singleColumnType(funcFrom);
-                DataType colType = known != null ? known : DataType.TEXT;
+                // The shape describes an item that produced no row, so names and types have to
+                // come from the call rather than from a value. A function whose result is a
+                // record keeps the names its signature gives its fields even with no rows.
                 List<String> ca = funcFrom.columnAliases();
-                List<Column> cols = new ArrayList<>();
-                if (ca != null && !ca.isEmpty()) {
-                    for (String colName : ca) {
-                        cols.add(new Column(FromFunctionResolver.stripColType(colName), colType, true, false, null));
-                    }
-                } else {
-                    cols.add(new Column(alias, colType, true, false, null));
+                List<Column> cols = FromFunctionResolver.describeZeroRowColumns(
+                        FunctionEvaluator.stripSchemaPrefix(
+                                funcFrom.functionName().toLowerCase(java.util.Locale.ROOT)),
+                        alias, ca);
+                DataType known = functionResolver.singleColumnType(funcFrom);
+                // With ORDINALITY the alias list names the function's column first and the
+                // ordinality column last, so describeZeroRowColumns describes both as text.
+                // The function's own type belongs on the first column; the ordinality pass
+                // below then turns only the last column into a bigint. Applying `known` only
+                // when there was a single column left the value column as text in
+                // generate_series(1,0) WITH ORDINALITY AS t(v,n), where PostgreSQL answers
+                // v:int4, n:int8.
+                if (known != null && funcFrom.withOrdinality() && !cols.isEmpty()) {
+                    Column value = cols.get(0);
+                    cols.set(0, new Column(value.getName(), known, true, false, null));
+                } else if (known != null && cols.size() == 1) {
+                    Column only = cols.get(0);
+                    cols.set(0, new Column(only.getName(), known, true, false, null));
                 }
                 // WITH ORDINALITY's column is a bigint whether or not the item produced a row to
                 // read the type off, and it is the last one however the aliases named them.

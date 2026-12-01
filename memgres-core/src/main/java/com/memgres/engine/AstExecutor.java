@@ -994,6 +994,7 @@ public class AstExecutor {
         if (stmt instanceof RevokeStmt) return sessionExecutor.executeRevoke(((RevokeStmt) stmt));
         if (stmt instanceof AlterPolicyStmt) return ddlExecutor.executeAlterPolicy(((AlterPolicyStmt) stmt));
         if (stmt instanceof AlterDefaultPrivilegesStmt) {
+            recordUndo(new Session.CatalogUndo(database.catalogState()));
             AlterDefaultPrivilegesStmt s = (AlterDefaultPrivilegesStmt) stmt;
             // The schema and role are resolved to OIDs before anything is recorded, so naming one
             // that does not exist is an error rather than a default nothing will ever match.
@@ -1055,6 +1056,7 @@ public class AstExecutor {
         if (stmt instanceof AlterViewStmt) return ddlExecutor.executeAlterView(((AlterViewStmt) stmt));
         if (stmt instanceof AlterDomainStmt) return ddlExecutor.executeAlterDomain(((AlterDomainStmt) stmt));
         if (stmt instanceof AlterFunctionOwnerStmt) {
+            recordUndo(new Session.CatalogUndo(database.catalogState()));
             // Legacy path — kept for backward compatibility with any code that creates this node directly
             AlterFunctionOwnerStmt s = (AlterFunctionOwnerStmt) stmt;
             String newOwner = ddlExecutor.resolveOwnerName(s.newOwner());
@@ -1076,6 +1078,7 @@ public class AstExecutor {
             return QueryResult.message(QueryResult.Type.SET, "ALTER SCHEMA");
         }
         if (stmt instanceof AlterSchemaOwnerStmt) {
+            recordUndo(new Session.CatalogUndo(database.catalogState()));
             AlterSchemaOwnerStmt s = (AlterSchemaOwnerStmt) stmt;
             // A schema that was never created has no owner to change, and reporting success
             // leaves a script believing the schema is there.
@@ -1088,6 +1091,7 @@ public class AstExecutor {
             return QueryResult.message(QueryResult.Type.SET, "ALTER SCHEMA");
         }
         if (stmt instanceof ReassignOwnedStmt) {
+            recordUndo(new Session.CatalogUndo(database.catalogState()));
             ReassignOwnedStmt s = (ReassignOwnedStmt) stmt;
             String newRole = ddlExecutor.resolveOwnerName(s.newRole());
             // Every role the statement named has to be there before anything is moved, so a
@@ -1106,6 +1110,7 @@ public class AstExecutor {
             return QueryResult.message(QueryResult.Type.SET, "REASSIGN OWNED");
         }
         if (stmt instanceof DropOwnedStmt) {
+            recordUndo(new Session.CatalogUndo(database.catalogState()));
             DropOwnedStmt s = (DropOwnedStmt) stmt;
             for (String written : s.roles()) {
                 if (!database.hasRole(ddlExecutor.resolveOwnerName(written))) {
@@ -1629,6 +1634,21 @@ public class AstExecutor {
             }
         }
         return sessionUser();
+    }
+
+    /**
+     * Whether the effective role is a superuser. Only {@code currentRole()} counts: a superuser
+     * who did {@code SET ROLE} to an unprivileged role acts with that role's rights until it
+     * resets, so inheriting superuser from the session user here would let a deliberately
+     * lowered role create functions in pg_catalog.
+     */
+    boolean isCurrentUserSuperuser() {
+        String role = currentRole();
+        Map<String, String> attrs = database.getRole(role);
+        if (attrs != null) return "true".equalsIgnoreCase(attrs.get("SUPERUSER"));
+        // A role that was never created is the embedded default user, which is a superuser.
+        String lower = role.toLowerCase(java.util.Locale.ROOT);
+        return "memgres".equals(lower) || "test".equals(lower) || "postgres".equals(lower);
     }
 
     /**
@@ -2790,6 +2810,7 @@ public class AstExecutor {
                 return QueryResult.message(QueryResult.Type.SET, tag);
             }
             case OWNER_TO: {
+                recordUndo(new Session.CatalogUndo(database.catalogState()));
                 // The role the ownership is being given to is resolved first, so a role that is
                 // not there is what PostgreSQL names — before it has looked for the routine.
                 String newOwner = ddlExecutor.resolveOwnerName(stmt.targetValue());

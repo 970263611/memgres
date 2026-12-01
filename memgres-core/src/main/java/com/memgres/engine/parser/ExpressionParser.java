@@ -1758,9 +1758,13 @@ public class ExpressionParser {
             } else if (match(TokenType.JSON_DELETE_PATH)) {
                 expr = new BinaryExpr(expr, BinaryExpr.BinOp.JSON_DELETE_PATH, parsePrimaryWithCasts());
             } else if (check(TokenType.LEFT_BRACKET)) {
-                // PostgreSQL allows a bare ARRAY constructor to be subscripted directly:
-                // ARRAY[1,2,3][2] is the same as (ARRAY[1,2,3])[2].  The postfix loop below
-                // already builds a SubscriptExpr over any expression, so no special case needed.
+                // PostgreSQL's grammar does not let a subscript follow a bare ARRAY[...]
+                // constructor: ARRAY[1,2,3][2] is a syntax error at the bracket, while the
+                // parenthesised (ARRAY[1,2,3])[2] is valid. parsePrimary clears the mark when
+                // parentheses were actually written, so only the bare spelling is refused here.
+                if (expr instanceof ArrayExpr && ((ArrayExpr) expr).bareArrayConstructor) {
+                    throw ParseException.at(peek());
+                }
                 // Every pair of brackets that follows belongs to the same reference: PostgreSQL
                 // reads a[1][2] as one subscript into a two-dimensional array, not as a subscript
                 // of a subscript.
@@ -1942,6 +1946,13 @@ public class ExpressionParser {
                     expr = new FieldAccessExpr(expr, fieldName);
                 }
                 return expr;
+            }
+            // Parentheses make an array subscriptable. A bare ARRAY[...] cannot take a
+            // subscript directly, but (ARRAY[...]) can, so clear the bare-constructor mark
+            // once the expression has been read through a parenthesised primary.
+            if (expr instanceof ArrayExpr && ((ArrayExpr) expr).bareArrayConstructor) {
+                ArrayExpr ae = (ArrayExpr) expr;
+                expr = new ArrayExpr(ae.elements(), ae.isRow(), ae.rowKeyword(), false);
             }
             return expr;
         }

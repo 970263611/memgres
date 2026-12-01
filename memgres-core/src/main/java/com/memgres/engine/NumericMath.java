@@ -170,6 +170,22 @@ final class NumericMath {
 
     // ---- the SQL-visible entry points ----
 
+    /**
+     * {@code exp(float8)} with correct rounding. Java's {@code Math.exp} is off by one ulp at
+     * some points ({@code exp(1.0)} returns {@code ...576a} where PostgreSQL's C library gives
+     * the correctly rounded {@code ...5769}), and {@code StrictMath.exp} is no better. Compute
+     * in {@link BigDecimal} and narrow once so the double matches PG's answer bit for bit.
+     *
+     * <p>Out-of-range results are left as infinity/zero for {@code NumericLimits.checkExp} to
+     * turn into PG's overflow/underflow errors. Getting there goes through BigDecimal rather
+     * than hardware so an argument just past the boundary does not round back into range.
+     */
+    static double expToDouble(double arg) {
+        BigDecimal exact = new BigDecimal(arg);
+        BigDecimal result = expTo(exact, 17);
+        return result.doubleValue();
+    }
+
     /** {@code sqrt(numeric)}, with PG's result scale. */
     static BigDecimal sqrt(BigDecimal arg) {
         if (arg.signum() < 0) {

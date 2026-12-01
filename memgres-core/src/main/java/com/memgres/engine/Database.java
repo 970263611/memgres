@@ -634,6 +634,70 @@ public class Database {
     // Installed extensions: extension name -> version string
     private final Map<String, String> installedExtensions = new ConcurrentHashMap<>();
 
+    /**
+     * The privilege and ownership catalogs as they stood before a transactional DDL statement.
+     * Roles, memberships, grants, default ACLs and owners all live in shared maps that were
+     * written in place; without a snapshot a ROLLBACK left a GRANT or a role change in force.
+     */
+    public static final class CatalogState {
+        private final Map<String, Map<String, String>> roles;
+        private final Map<String, Set<String>> roleMemberships;
+        private final Map<String, Boolean> roleAdminOptions;
+        private final Map<String, Set<String>> rolePrivileges;
+        private final Map<String, String> objectOwners;
+        private final List<DefaultAclEntry> defaultAcls;
+
+        private CatalogState(Database db) {
+            roles = copyNestedMap(db.roles);
+            roleMemberships = copyNestedSet(db.roleMemberships);
+            roleAdminOptions = new java.util.HashMap<>(db.roleAdminOptions);
+            rolePrivileges = copyNestedSet(db.rolePrivileges);
+            objectOwners = new java.util.HashMap<>(db.objectOwners);
+            defaultAcls = new ArrayList<>(db.defaultAcls);
+        }
+
+        private static <K, V> Map<K, Map<String, String>> copyNestedMap(
+                Map<K, Map<String, String>> src) {
+            Map<K, Map<String, String>> out = new java.util.HashMap<>();
+            for (Map.Entry<K, Map<String, String>> e : src.entrySet()) {
+                out.put(e.getKey(), e.getValue() == null ? null : new java.util.HashMap<>(e.getValue()));
+            }
+            return out;
+        }
+
+        private static <K> Map<K, Set<String>> copyNestedSet(Map<K, Set<String>> src) {
+            Map<K, Set<String>> out = new java.util.HashMap<>();
+            for (Map.Entry<K, Set<String>> e : src.entrySet()) {
+                out.put(e.getKey(), e.getValue() == null ? null : new java.util.LinkedHashSet<>(e.getValue()));
+            }
+            return out;
+        }
+    }
+
+    /** Capture the privilege catalogs before a DDL statement that changes them. */
+    public CatalogState catalogState() {
+        return new CatalogState(this);
+    }
+
+    /** Restore the privilege catalogs after a ROLLBACK of such a statement. */
+    public void restoreCatalogState(CatalogState state) {
+        if (state == null) return;
+        roles.clear();
+        roles.putAll(state.roles);
+        roleMemberships.clear();
+        roleMemberships.putAll(state.roleMemberships);
+        roleAdminOptions.clear();
+        roleAdminOptions.putAll(state.roleAdminOptions);
+        rolePrivileges.clear();
+        rolePrivileges.putAll(state.rolePrivileges);
+        objectOwners.clear();
+        objectOwners.putAll(state.objectOwners);
+        synchronized (defaultAcls) {
+            defaultAcls.clear();
+            defaultAcls.addAll(state.defaultAcls);
+        }
+    }
+
     // Extension schema: extension name -> schema name
     private final Map<String, String> extensionSchemas = new ConcurrentHashMap<>();
 
@@ -1126,7 +1190,7 @@ public class Database {
     }
 
     public Schema getSchema(String name) {
-        return schemas.get(name);
+        return visibleOne(schemas.get(name));
     }
 
     public Schema getOrCreateSchema(String name) {
@@ -1654,8 +1718,13 @@ public class Database {
         }
         String key = name;
         List<PgFunction> overloads = functionOverloads.get(key);
-        if (overloads != null && !overloads.isEmpty()) return overloads.get(0);
-        return functions.get(key);
+        if (overloads != null) {
+            for (PgFunction f : overloads) {
+                PgFunction visible = visibleOne(f);
+                if (visible != null) return visible;
+            }
+        }
+        return visibleOne(functions.get(key));
     }
 
     /** Returns a function matching both name and schema, or null. */
@@ -1665,10 +1734,11 @@ public class Database {
         List<PgFunction> overloads = functionOverloads.get(key);
         if (overloads != null) {
             for (PgFunction f : overloads) {
-                if (schema.equalsIgnoreCase(f.getSchemaName())) return f;
+                PgFunction visible = visibleOne(f);
+                if (visible != null && schema.equalsIgnoreCase(visible.getSchemaName())) return visible;
             }
         }
-        PgFunction single = functions.get(key);
+        PgFunction single = visibleOne(functions.get(key));
         if (single != null && schema.equalsIgnoreCase(single.getSchemaName())) return single;
         return null;
     }
@@ -1676,7 +1746,15 @@ public class Database {
     /** Returns all overloads for the given function name. */
     public List<PgFunction> getFunctionOverloads(String name) {
         List<PgFunction> overloads = functionOverloads.get(name);
-        return overloads != null ? overloads : Cols.listOf();
+        if (overloads == null || overloads.isEmpty() || uncommittedObjects.isEmpty()) {
+            return overloads != null ? overloads : Cols.listOf();
+        }
+        List<PgFunction> shown = new ArrayList<PgFunction>();
+        for (PgFunction f : overloads) {
+            PgFunction visible = visibleOne(f);
+            if (visible != null) shown.add(visible);
+        }
+        return shown;
     }
 
     /**
@@ -2307,6 +2385,28 @@ public class Database {
         if (object == null || uncommittedObjects.isEmpty()) return true;
         Session creator = uncommittedObjects.get(object);
         return creator == null || creator == viewer || !creator.isInTransaction();
+    }
+
+    /**
+     * True when the given object exists but this session may not see it — a relation, view,
+     * sequence or schema another session created inside a transaction that is still open.
+     * DDL that wants the name must not overwrite such an object; PostgreSQL either waits for
+     * the other transaction and then reports 42P07, or reports it at once when waiting is not
+     * possible. Reporting it here is what keeps a concurrent CREATE from destroying the other
+     * session's uncommitted relation.
+     */
+    public boolean hiddenFrom(Object object) {
+        if (object == null || uncommittedObjects.isEmpty()) return false;
+        Session viewer = CURRENT_VIEWER.get();
+        if (viewer == null) return false;
+        Session creator = uncommittedObjects.get(object);
+        return creator != null && creator != viewer && creator.isInTransaction();
+    }
+
+    /** The raw table of this name, including one another session has not committed yet. */
+    public Table rawTable(String schemaName, String tableName) {
+        Schema s = schemas.get(schemaName);
+        return s == null ? null : s.rawTable(tableName);
     }
 
     /**
@@ -3597,15 +3697,15 @@ public class Database {
      */
     public ViewDef getView(String name) {
         if (name == null) return null;
-        ViewDef exact = views.get(name);
+        ViewDef exact = visibleOne(views.get(name));
         if (exact != null) return exact;
         if (name.indexOf('.') >= 0) {
             // A qualified name names one schema's view and no other's.
             return null;
         }
-        ViewDef found = views.get("public." + name);
+        ViewDef found = visibleOne(views.get("public." + name));
         if (found != null) return found;
-        for (Map.Entry<String, ViewDef> e : views.entrySet()) {
+        for (Map.Entry<String, ViewDef> e : visible(views).entrySet()) {
             if (e.getValue().name().equals(name)) return e.getValue();
         }
         return null;
@@ -3615,7 +3715,7 @@ public class Database {
     public ViewDef getView(String schemaName, String name) {
         if (name == null) return null;
         if (name.indexOf('.') >= 0) return getView(name);
-        return views.get(viewKey(schemaName, name));
+        return visibleOne(views.get(viewKey(schemaName, name)));
     }
 
     public void removeView(String name) {

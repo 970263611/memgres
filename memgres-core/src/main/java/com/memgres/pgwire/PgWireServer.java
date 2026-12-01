@@ -22,13 +22,23 @@ public class PgWireServer {
 
     private final DatabaseRegistry registry;
     private final CancelRegistry cancelRegistry = new CancelRegistry();
+    /** The cleartext password a startup must answer with; matches Memgres.getPassword(). */
+    private final String expectedPassword;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
 
     public PgWireServer(DatabaseRegistry registry) {
-        this.registry = registry;
+        this(registry, "memgres");
     }
+
+    public PgWireServer(DatabaseRegistry registry, String expectedPassword) {
+        this.registry = registry;
+        this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
+    }
+
+    /** The password this server accepts on the wire, for the handler to check at startup. */
+    public String expectedPassword() { return expectedPassword; }
 
     public int start(int port, String bindAddress) {
         bossGroup = new NioEventLoopGroup(1);
@@ -43,7 +53,7 @@ public class PgWireServer {
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(
                                     new PgWireDecoder(cancelRegistry),
-                                    new PgWireHandler(registry, cancelRegistry)
+                                    new PgWireHandler(registry, cancelRegistry, expectedPassword)
                             );
                         }
                     })

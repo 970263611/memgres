@@ -94,6 +94,28 @@ class DdlAlterTableExecutor {
         try {
             table = executor.resolveTable(schemaName, stmt.table());
         } catch (MemgresException e) {
+            // CLUSTER ON and SET WITHOUT CLUSTER need no stored rows: they only record which
+            // index a later CLUSTER would use, so they apply to a materialized view as well.
+            // Resolving that view as a writable relation refuses it on the way here; PostgreSQL
+            // accepts both actions on a materialized view, so answer for them before the refusal.
+            if ("materialized view".equalsIgnoreCase(stmt.writtenKind())
+                    && "55000".equals(e.getSqlState())
+                    && stmt.actions().stream().allMatch(a ->
+                            a instanceof AlterTableStmt.ClusterOn
+                                    || a instanceof AlterTableStmt.SetWithoutCluster)) {
+                for (AlterTableStmt.AlterAction action : stmt.actions()) {
+                    if (action instanceof AlterTableStmt.ClusterOn) {
+                        String indexName = ((AlterTableStmt.ClusterOn) action).indexName();
+                        if (indexName != null && !executor.database.hasIndex(schemaName, indexName)
+                                && !executor.database.hasIndex(indexName)) {
+                            throw new MemgresException("index \"" + indexName + "\" for table \""
+                                    + stmt.table() + "\" does not exist", "42704");
+                        }
+                        executor.database.setClusteredIndex(indexName);
+                    }
+                }
+                return QueryResult.command(QueryResult.Type.CREATE_TABLE, 0);
+            }
             if (stmt.ifExists()) return QueryResult.command(QueryResult.Type.CREATE_TABLE, 0);
             throw e;
         }
@@ -523,7 +545,12 @@ class DdlAlterTableExecutor {
             if (view != null && (action instanceof AlterTableStmt.RenameColumn
                     || action instanceof AlterTableStmt.SetStorageParams
                     || action instanceof AlterTableStmt.ResetStorageParams
-                    || (isColumnDefaultAction(action) && !view.materialized()))) {
+                    || (isColumnDefaultAction(action) && !view.materialized())
+                    // A materialized view is stored like a table and can be clustered on one of
+                    // its indexes; an ordinary view has no storage and cannot.
+                    || (view.materialized()
+                        && (action instanceof AlterTableStmt.ClusterOn
+                            || action instanceof AlterTableStmt.SetWithoutCluster)))) {
                 continue;
             }
             MemgresException e = new MemgresException("ALTER action " + alterActionName(action)
@@ -644,6 +671,7 @@ class DdlAlterTableExecutor {
             AlterTableStmt.RenameTable rename = (AlterTableStmt.RenameTable) action;
             table = executeRenameTable(rename, table, stmt, schemaName);
         } else if (action instanceof AlterTableStmt.OwnerTo) {
+            executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
             AlterTableStmt.OwnerTo ownerTo = (AlterTableStmt.OwnerTo) action;
             String newOwner = ddl.resolveOwnerName(ownerTo.newOwner());
             if (!executor.database.hasRole(newOwner)) {

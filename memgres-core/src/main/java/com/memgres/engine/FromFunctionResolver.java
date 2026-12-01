@@ -417,6 +417,41 @@ class FromFunctionResolver {
             "json_array_elements_text", "jsonb_array_elements_text",
             "jsonb_path_query", "jsonb_path_query_tz", "skeys", "svals"));
 
+    private static final Set<String> TWO_COLUMN_JSON_SRFS = new HashSet<>(Arrays.asList(
+            "json_each", "json_each_text", "jsonb_each", "jsonb_each_text"));
+    private static final Set<String> JSON_ELEMENT_SRFS = new HashSet<>(Arrays.asList(
+            "json_array_elements", "jsonb_array_elements",
+            "json_array_elements_text", "jsonb_array_elements_text"));
+
+    /**
+     * The columns a FROM function exposes when it produced no rows. The caller usually reads
+     * names off a row, but a strict function handed NULL has none; PostgreSQL still describes
+     * jsonb_each as key/value and jsonb_array_elements as value rather than as one column
+     * named after the call.
+     */
+    static List<Column> describeZeroRowColumns(String fname, String alias, List<String> colAliases) {
+        List<Column> cols = new ArrayList<>();
+        if (TWO_COLUMN_JSON_SRFS.contains(fname)
+                || JSON_ELEMENT_SRFS.contains(fname)) {
+            boolean isText = fname.endsWith("_text");
+            DataType valueType = isText ? DataType.TEXT
+                    : fname.startsWith("jsonb") ? DataType.JSONB : DataType.JSON;
+            if (TWO_COLUMN_JSON_SRFS.contains(fname)) {
+                cols.add(new Column("key", DataType.TEXT, true, false, null));
+            }
+            cols.add(new Column("value", valueType, true, false, null));
+            return applyColumnAliases(cols, colAliases);
+        }
+        if (colAliases != null && !colAliases.isEmpty()) {
+            for (String colName : colAliases) {
+                cols.add(new Column(stripColType(colName), DataType.TEXT, true, false, null));
+            }
+        } else {
+            cols.add(new Column(alias, DataType.TEXT, true, false, null));
+        }
+        return cols;
+    }
+
     /**
      * PG puts no set-returning requirement on a function in FROM: a plain scalar call is simply
      * a one-row, one-column relation named after the function.
@@ -1077,7 +1112,7 @@ class FromFunctionResolver {
         cols.add(new Column(keyCol, DataType.TEXT, true, false, null));
         cols.add(new Column(valCol, valType, true, false, null));
         Table virtualTable = new Table(alias, cols);
-        List<RowContext> contexts = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
         if (jsonVal != null) {
             String json = jsonVal.toString().trim();
             JsonFunctions.requireJsonEachObject(fname, json);
@@ -1088,11 +1123,12 @@ class FromFunctionResolver {
                 String value = isText
                         ? JsonOperations.jsonValueToText(member.text) : member.text;
                 Object[] row = new Object[]{member.key, value};
-                virtualTable.insertRow(row);
-                contexts.add(new RowContext(virtualTable, alias, row));
+                rows.add(row);
             }
         }
-        return contexts;
+        // Even with no rows the relation has to keep its two declared columns: a NULL argument
+        // makes the function strict but does not erase what SELECT * reads off it.
+        return publishSeries(virtualTable, alias, rows);
     }
 
     // ---- jsonb_to_recordset / json_to_recordset ----
@@ -1336,7 +1372,7 @@ class FromFunctionResolver {
         List<Column> cols = new ArrayList<>();
         cols.add(new Column(colName, dt, true, false, null));
         Table virtualTable = new Table(alias, cols);
-        List<RowContext> contexts = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
         if (json != null) {
             String s = json.toString().trim();
             JsonFunctions.requireJsonArray(fname, s);
@@ -1344,12 +1380,12 @@ class FromFunctionResolver {
             for (String elem : elements) {
                 String val = elem.trim();
                 if (textMode) val = JsonOperations.jsonValueToText(val);
-                Object[] row = new Object[]{val};
-                virtualTable.insertRow(row);
-                contexts.add(new RowContext(virtualTable, alias, row));
+                rows.add(new Object[]{val});
             }
         }
-        return contexts;
+        // A NULL argument yields no rows, but the call still exposes its declared column so a
+        // client describing SELECT * can name it.
+        return publishSeries(virtualTable, alias, rows);
     }
 
     // ---- jsonb_object_keys / json_object_keys ----

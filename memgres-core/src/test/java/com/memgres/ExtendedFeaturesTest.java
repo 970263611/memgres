@@ -303,9 +303,11 @@ class ExtendedFeaturesTest {
             s.execute("CREATE TABLE sim_test (val TEXT)");
             s.execute("INSERT INTO sim_test VALUES ('abc'),('aXc'),('def'),('abbc')");
             ResultSet rs = s.executeQuery("SELECT val FROM sim_test WHERE val SIMILAR TO 'a%c' ORDER BY val");
-            assertTrue(rs.next()); assertEquals("aXc", rs.getString(1));
+            // PG18 default en_US.UTF-8 collation sorts case-insensitively with lowercase
+            // before uppercase, so 'abbc' precedes 'abc' which precedes 'aXc'.
             assertTrue(rs.next()); assertEquals("abbc", rs.getString(1));
             assertTrue(rs.next()); assertEquals("abc", rs.getString(1));
+            assertTrue(rs.next()); assertEquals("aXc", rs.getString(1));
             assertFalse(rs.next());
             s.execute("DROP TABLE sim_test");
         }
@@ -361,8 +363,9 @@ class ExtendedFeaturesTest {
             s.execute("CREATE TABLE ilike_p (val TEXT)");
             s.execute("INSERT INTO ilike_p VALUES ('Hello'),('HELLO'),('world')");
             ResultSet rs = s.executeQuery("SELECT val FROM ilike_p WHERE val ILIKE '%ello' ORDER BY val");
-            assertTrue(rs.next()); assertEquals("HELLO", rs.getString(1));
+            // PG18 default en_US.UTF-8 collation sorts lowercase before uppercase.
             assertTrue(rs.next()); assertEquals("Hello", rs.getString(1));
+            assertTrue(rs.next()); assertEquals("HELLO", rs.getString(1));
             assertFalse(rs.next());
             s.execute("DROP TABLE ilike_p");
         }

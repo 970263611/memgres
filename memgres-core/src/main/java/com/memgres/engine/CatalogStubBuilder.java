@@ -1489,6 +1489,29 @@ class CatalogStubBuilder {
     }
 
     /**
+     * The kind array both pg_statistic_ext.stxkind and pg_stats_ext.kinds print: PostgreSQL
+     * records one letter per requested statistic, not the word the DDL spelled.
+     */
+    private static String extendedStatKinds(ExtendedStatistic es) {
+        StringBuilder out = new StringBuilder("{");
+        if (es.getKinds().isEmpty()) {
+            out.append("d,f,m"); // default: all kinds
+        } else {
+            for (int i = 0; i < es.getKinds().size(); i++) {
+                if (i > 0) out.append(",");
+                String k = es.getKinds().get(i);
+                switch (k) {
+                    case "ndistinct": out.append("d"); break;
+                    case "dependencies": out.append("f"); break;
+                    case "mcv": out.append("m"); break;
+                    default: out.append(k.charAt(0)); break;
+                }
+            }
+        }
+        return out.append("}").toString();
+    }
+
+    /**
      * pg_statistic_ext. stxkeys is an {@code int2vector} of attribute numbers, not text: the
      * space-separated form memgres already writes is exactly int2vector's, so only the declared
      * type was wrong — and a client that subscripted the column to read the third key was told
@@ -1529,22 +1552,7 @@ class CatalogStubBuilder {
                 keys.append(attnum);
             }
             // Build stxkind as char array string, e.g., "{d,f,m}"
-            StringBuilder kindStr = new StringBuilder("{");
-            if (es.getKinds().isEmpty()) {
-                kindStr.append("d,f,m"); // default: all kinds
-            } else {
-                for (int i = 0; i < es.getKinds().size(); i++) {
-                    if (i > 0) kindStr.append(",");
-                    String k = es.getKinds().get(i);
-                    switch (k) {
-                        case "ndistinct": kindStr.append("d"); break;
-                        case "dependencies": kindStr.append("f"); break;
-                        case "mcv": kindStr.append("m"); break;
-                        default: kindStr.append(k.charAt(0)); break;
-                    }
-                }
-            }
-            kindStr.append("}");
+            String kindStr = extendedStatKinds(es);
             table.insertRow(new Object[]{
                     statOid, relOid, es.getName(), pgCatalogNs,
                     10, // stxowner (superuser)
@@ -1709,13 +1717,9 @@ class CatalogStubBuilder {
                 attnames.append(es.getColumns().get(i));
             }
             attnames.append("}");
-            // Build kinds as PG array string
-            StringBuilder kinds = new StringBuilder("{");
-            for (int i = 0; i < es.getKinds().size(); i++) {
-                if (i > 0) kinds.append(",");
-                kinds.append(es.getKinds().get(i));
-            }
-            kinds.append("}");
+            // kinds is the same char array stxkind records: ndistinct is 'd' there too, never
+            // the word the reader wrote in CREATE STATISTICS.
+            String kinds = extendedStatKinds(es);
             table.insertRow(new Object[]{
                     schemaName,
                     es.getTableName(),
@@ -1724,7 +1728,7 @@ class CatalogStubBuilder {
                     "memgres",             // statistics_owner
                     attnames.toString(),
                     null,                  // exprs
-                    kinds.toString(),
+                    kinds,
                     false,                 // inherited
                     null, null,            // n_distinct, dependencies
                     null, null, null, null // most_common_*
@@ -2090,7 +2094,18 @@ class CatalogStubBuilder {
                 col("privtype", DataType.INTERNAL_CHAR),
                 col("initprivs", DataType.ACLITEM_ARRAY)
         );
-        return new Table("pg_init_privs", cols); // empty, no initial privileges to track
+        // initdb records the privileges the system objects were created with, so a reader can
+        // tell an object's original ACL from one a later GRANT changed. The catalog schema is
+        // one such object: it starts owned by the database owner with those rights granted.
+        Table table = new Table("pg_init_privs", cols);
+        table.insertRow(new Object[]{
+                11,                                       // objoid: pg_catalog's namespace OID
+                oids.oid("rel:pg_catalog.pg_namespace"), // classoid
+                0,                                        // objsubid
+                "i",                                      // privtype: initial privileges
+                "{pg_database_owner=UC/pg_database_owner}"
+        });
+        return table;
     }
 
     Table buildPgPreparedXacts() {
@@ -2128,15 +2143,14 @@ class CatalogStubBuilder {
             for (Session.CursorState cursor : session.getAllCursors()) {
                 String stmt = cursor.getQueryText();
                 String creationTimeStr = formatTimestamptz(cursor.getCreationTime());
-                // PG reports is_scrollable=true for default cursors (no keyword)
-                // and SCROLL cursors. Only explicit NO SCROLL reports false.
-                boolean reportedScrollable = cursor.isScrollable() || !cursor.isExplicitNoScroll();
+                // A cursor is scrollable only when SCROLL was written: the default and an
+                // explicit NO SCROLL both answer false, as pg_cursors reports in PostgreSQL.
                 table.insertRow(new Object[]{
                         cursor.getName(),
                         stmt,
                         cursor.isHoldable(),
                         cursor.isBinary(),
-                        reportedScrollable,
+                        cursor.isScrollable(),
                         creationTimeStr
                 });
             }

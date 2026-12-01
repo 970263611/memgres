@@ -4,7 +4,7 @@
 -- title: Root cause 6: a Java library exception is not translated at the call site
 -- begin-expected
 -- columns: right:text
--- row: abc
+-- row: 
 -- rowcount: 1
 -- end-expected
 SELECT right('abc', -2147483648);

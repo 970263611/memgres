@@ -604,6 +604,7 @@ class DdlAdminExecutor {
     // ---- CREATE ROLE ----
 
     QueryResult executeCreateRole(CreateRoleStmt stmt) {
+        executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
         executor.requireRoleAdministration("create role");
         // Names beginning pg_ belong to the server: it ships roles of its own under that prefix
         // and reserves the rest of them, so one created here could collide with a later release.
@@ -657,6 +658,7 @@ class DdlAdminExecutor {
     // ---- ALTER ROLE ----
 
     QueryResult executeAlterRole(AlterRoleStmt stmt) {
+        executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
         String roleName = stmt.name();
         if (!roleName.equalsIgnoreCase("current_user") && !roleName.equalsIgnoreCase("session_user")
                 && !roleName.equalsIgnoreCase("all") && !executor.database.hasRole(roleName)) {
@@ -759,6 +761,7 @@ class DdlAdminExecutor {
     // ---- DROP ROLE ----
 
     QueryResult executeDropRole(DropRoleStmt stmt) {
+        executor.recordUndo(new Session.CatalogUndo(executor.database.catalogState()));
         // One statement, so either every name goes or none does: dropped as the list was walked,
         // a DROP ROLE whose second name reached nothing had already taken the first, and the role
         // that was there was gone even though the statement was refused.
@@ -1377,14 +1380,13 @@ class DdlAdminExecutor {
      * The relation an action writes to, under the schema it resolved to and beside the alias it
      * was given. PostgreSQL settles which relation the action names as the rule is written and
      * then prints it without its schema wherever the reader's search path reaches it, so the
-     * schema is what is stored and the reading takes it off again. The alias is kept because it is
-     * the name the action's own columns are written under; the AS that introduced it is not, since
-     * what was analysed is the alias rather than the word.
+     * schema is what is stored and the reading takes it off again. The alias is kept with the AS
+     * that names it, which is how pg_get_ruledef writes an UPDATE/DELETE target back.
      */
     private String actionRelation(String writtenSchema, String table, String alias) {
         String schema = writtenSchema != null ? writtenSchema
                 : executor.relationSchemaOf(null, table);
-        return (schema == null ? "" : schema + ".") + table + (alias == null ? "" : " " + alias);
+        return (schema == null ? "" : schema + ".") + table + (alias == null ? "" : " AS " + alias);
     }
 
     /**

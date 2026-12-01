@@ -1705,6 +1705,30 @@ class BinaryOpEvaluator {
             }
         }
 
+        // Ordered text comparisons honour an explicit COLLATE: "C" is byte order even though the
+        // default text ordering is now locale-aware (a-b < ab, a@x.com after alice@x.com).
+        switch (bin.op()) {
+            case LESS_THAN: case GREATER_THAN: case LESS_EQUAL: case GREATER_EQUAL:
+                if (left instanceof String && right instanceof String) {
+                    String collationName = null;
+                    if (bin.left() instanceof CollateExpr) collationName = ((CollateExpr) bin.left()).collation();
+                    else if (bin.right() instanceof CollateExpr) collationName = ((CollateExpr) bin.right()).collation();
+                    if (collationName != null) {
+                        int cmp = TypeCoercion.compareStringsWithCollation((String) left, (String) right,
+                                TypeCoercion.localeOfCollation(executor.database, collationName));
+                        switch (bin.op()) {
+                            case LESS_THAN: return cmp < 0;
+                            case GREATER_THAN: return cmp > 0;
+                            case LESS_EQUAL: return cmp <= 0;
+                            default: return cmp >= 0;
+                        }
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+
         // A write-ahead log position and a count of bytes: the position moves by that many
         // bytes and stays a position. Carried as text, it reached the arithmetic as a string
         // and was refused as "text + integer".

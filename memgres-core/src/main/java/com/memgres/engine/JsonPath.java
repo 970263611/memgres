@@ -973,14 +973,33 @@ final class JsonPath {
                     case '\\': sb.append('\\'); break;
                     case '"': sb.append('"'); break;
                     case 'u':
-                        if (pos + 4 > src.length()) throw endOfInput();
-                        sb.append((char) Integer.parseInt(src.substring(pos, pos + 4), 16));
+                        // An incomplete or non-hex backslash-u escape names the characters that were
+                        // written, from the backslash on, and is a bad text representation
+                        // rather than a path that ended early. Collect up to four characters,
+                        // stopping at the closing quote that is not part of the escape.
+                        int hexEnd = Math.min(pos + 4, src.length());
+                        while (hexEnd > pos && src.charAt(hexEnd - 1) == '"') hexEnd--;
+                        String written = src.substring(pos, hexEnd);
+                        // A non-hex character ends what PostgreSQL calls the escape: with
+                        // backslash-u followed by 000g only the three zeroes are named.
+                        int validEnd = 0;
+                        while (validEnd < written.length()
+                                && Character.digit(written.charAt(validEnd), 16) >= 0) validEnd++;
+                        String hexPart = written.substring(0, validEnd);
+                        if (validEnd < 4) throw incompleteUnicodeEscape("\\u" + hexPart);
+                        sb.append((char) Integer.parseInt(hexPart, 16));
                         pos += 4;
                         break;
                     default:
                         throw errorAt();
                 }
             }
+        }
+
+        /** A backslash-u escape that is short of its four hex digits, or holds a non-hex one. */
+        private static MemgresException incompleteUnicodeEscape(String written) {
+            return new MemgresException("invalid Unicode escape sequence at or near \""
+                    + written + "\" of jsonpath input", "22P02");
         }
 
         /**

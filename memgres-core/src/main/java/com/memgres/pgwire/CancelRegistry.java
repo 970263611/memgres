@@ -92,7 +92,15 @@ public class CancelRegistry {
         }
         Thread t = executing.get(key);
         if (t != null) {
-            t.interrupt();
+            // Set the statement's own flag instead of interrupting the thread: the Netty
+            // EventLoop thread is shared by many connections, and an interrupt landing just
+            // after this statement finished used to cancel an innocent later statement on
+            // another connection. Evaluation loops poll StatementCancel.check().
+            // requestCancel sets the token and, under the same lock bind() uses, interrupts the
+            // thread to wake a sleeping or lock-waiting statement. Keeping both under one lock is
+            // what stops the interrupt escaping onto a later statement on this shared EventLoop.
+            com.memgres.engine.StatementCancel.requestCancel(t,
+                    com.memgres.engine.StatementCancel.REQUEST_MESSAGE);
             LOG.debug("CancelRequest delivered to thread {} for pid={}", t.getName(), pid);
             return true;
         }

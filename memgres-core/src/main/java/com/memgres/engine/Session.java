@@ -796,25 +796,28 @@ public class Session {
         final Thread execThread = Thread.currentThread();
         final StatementCancel.Token outerToken = StatementCancel.current();
         final StatementCancel.Token token = new StatementCancel.Token();
-        StatementCancel.bind(token);
         ScheduledFuture<?> timeoutTask = null;
-        if (timeoutMs > 0) {
-            timeoutTask = TIMEOUT_SCHEDULER.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    token.request(StatementCancel.TIMEOUT_MESSAGE);
-                    // Evaluation loops poll the token; a statement parked in a sleep or a lock
-                    // wait is not looking at anything and needs the interrupt to come out.
-                    execThread.interrupt();
-                }
-            }, timeoutMs, TimeUnit.MILLISECONDS);
-        }
-
-        executingStatement = true;
         // Everything this statement reads is read as this session, including the catalog listings
         // built too deep in the engine to be handed one.
         final Session outerViewer = Database.bindViewer(this);
+        // Bind inside the try so a failure while arming the timeout still restores the outer
+        // token: leaving this statement's token bound would cancel whatever ran next on the
+        // shared EventLoop thread.
         try {
+            StatementCancel.bind(token);
+            if (timeoutMs > 0) {
+                timeoutTask = TIMEOUT_SCHEDULER.schedule(new Runnable() {
+                    @Override
+                    public void run() {
+                        token.request(StatementCancel.TIMEOUT_MESSAGE);
+                        // Evaluation loops poll the token; a statement parked in a sleep or a
+                        // lock wait is not looking at anything and needs the interrupt to wake.
+                        execThread.interrupt();
+                    }
+                }, timeoutMs, TimeUnit.MILLISECONDS);
+            }
+
+            executingStatement = true;
             QueryResult result = executor.execute(sql, parameters);
             // A timeout that arrives after the statement has already produced its answer is too
             // late to cancel anything: PG reports the answer.
@@ -1705,6 +1708,7 @@ public class Session {
                 String s = sp.trim().replace("\"", "").replace("'", "");
                 if (s.isEmpty() || s.equals("$user")) continue;
                 hasEntries = true;
+                // pg_catalog is always a valid schema (virtual, not stored in Database)
                 if ("pg_catalog".equals(s) || "information_schema".equals(s)
                         || database.getSchema(s) != null) return s;
             }
@@ -2927,10 +2931,12 @@ public class Session {
         if (table == null || !writesReadFromSnapshot()) return;
         Map<Object[], Object[]> paired = rrSnapshotLive.get(schemaTable);
         if (paired == null || paired.isEmpty()) return;
-        List<Object[]> stored = table.getRows();
         for (Map.Entry<Object[], Object[]> entry : paired.entrySet()) {
             Object[] live = entry.getKey();
-            if (stored.contains(live)) continue;
+            // A partitioned relation stores its rows in its partitions, not in its own row
+            // list. Reading only the named table made the check silently pass over a row
+            // another session had deleted from a partition under the snapshot.
+            if (DmlExecutor.relationOrDescendantHolds(table, live)) continue;
             if (deletedButUncommitted(schemaTable, live)) continue;
             boolean hit;
             try {
@@ -3996,6 +4002,24 @@ public class Session {
     }
 
     /**
+     * Restore the role/privilege/owner catalogs to the state before a DDL statement.
+     * The earlier CREATE/DROP ROLE, GRANT/REVOKE, ALTER DEFAULT PRIVILEGES and OWNER TO paths
+     * wrote their shared maps in place and left those changes in force after a ROLLBACK.
+     */
+    public static final class CatalogUndo implements UndoEntry {
+        private final Database.CatalogState before;
+
+        public CatalogUndo(Database.CatalogState before) {
+            this.before = before;
+        }
+
+        @Override
+        public void undo(Database db) {
+            db.restoreCatalogState(before);
+        }
+    }
+
+    /**
      * Undo a COMMENT ON. A comment is part of an object's definition, so it is written inside the
      * transaction that wrote it and goes with it; kept, a comment a rolled-back transaction left
      * behind described an object that never took it.
@@ -4501,17 +4525,26 @@ public class Session {
         public static final class CreateTableUndo implements UndoEntry {
         public final String schema;
         public final String tableName;
+        /** The exact table this CREATE made, so a later CREATE of the same name is not undone. */
+        private final Table created;
 
         public CreateTableUndo(String schema, String tableName) {
+            this(schema, tableName, null);
+        }
+
+        public CreateTableUndo(String schema, String tableName, Table created) {
             this.schema = schema;
             this.tableName = tableName;
+            this.created = created;
         }
 
         @Override
         public void undo(Database db) {
             Schema s = db.getSchema(schema);
             if (s != null) {
-                Table t = s.getTable(tableName);
+                Table t = s.rawTable(tableName);
+                // A table of this name now held by another session is not ours to remove.
+                if (created != null && t != null && t != created) return;
                 // If the created table was a partition, detach it from its parent's routing list
                 if (t != null && t.getPartitionParent() != null) {
                     t.getPartitionParent().removePartition(t);

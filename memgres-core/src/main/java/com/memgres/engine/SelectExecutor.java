@@ -2804,14 +2804,18 @@ class SelectExecutor {
             List<String> collationLookups = new ArrayList<>();
             List<Boolean> arrayKeys = new ArrayList<>();
             List<Boolean> jsonbKeys = new ArrayList<>();
+            List<Boolean> nameKeys = new ArrayList<>();
+            List<RowContext.TableBinding> sampleBindings =
+                    contexts.isEmpty() ? java.util.Collections.emptyList() : contexts.get(0).getBindings();
             for (SelectStmt.OrderByItem item : resolvedOrderBy) {
                 CustomEnum ce = resolveEnumForExpr(item.expr(), contexts);
                 enumLookups.add(ce);
                 arrayKeys.add(isArrayOrderKey(item.expr(), contexts));
                 jsonbKeys.add(isJsonbOrderKey(item.expr(), contexts));
-                // Extract explicit COLLATE collation name if present
-                collationLookups.add(item.expr() instanceof CollateExpr
-                        ? ((CollateExpr) item.expr()).collation() : null);
+                nameKeys.add(executor.exprEvaluator.orderKeyUsesCByteOrder(item.expr(), sampleBindings));
+                // An explicit COLLATE wins; otherwise a column's declared collation travels
+                // with the value, so text COLLATE "C" sorts byte-wise even with no clause here.
+                collationLookups.add(executor.exprEvaluator.orderKeyCollation(item.expr(), sampleBindings));
             }
             contexts.sort((ctxA, ctxB) -> {
                 for (int idx = 0; idx < resolvedOrderBy.size(); idx++) {
@@ -2832,7 +2836,10 @@ class SelectExecutor {
                         cmp = Integer.compare(ce.ordinal(va.toString()), ce.ordinal(vb.toString()));
                     } else {
                         String collation = collationLookups.get(idx);
-                        if (collation != null && va instanceof String && vb instanceof String) {
+                        if (nameKeys.get(idx) && va instanceof String && vb instanceof String) {
+                            // A name (or a name-derived string) carries the C collation.
+                            cmp = ((String) va).compareTo((String) vb);
+                        } else if (collation != null && va instanceof String && vb instanceof String) {
                             cmp = TypeCoercion.compareStringsWithCollation((String) va, (String) vb,
                                     TypeCoercion.localeOfCollation(executor.database, collation));
                         } else if (arrayKeys.get(idx)) {

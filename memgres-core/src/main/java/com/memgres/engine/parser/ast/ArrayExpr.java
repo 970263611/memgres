@@ -26,10 +26,23 @@ public final class ArrayExpr implements Expression {
         this(elements, isRow, false);
     }
 
+    /**
+     * True for an ARRAY[...] constructor written without enclosing parentheses. PostgreSQL's
+     * grammar lets a subscript follow a parenthesised array but not a bare constructor:
+     * {@code (ARRAY[1,2,3])[2]} parses while {@code ARRAY[1,2,3][2]} is a syntax error. The flag
+     * travels on the node so the postfix parser can tell the two spellings apart.
+     */
+    public final boolean bareArrayConstructor;
+
     public ArrayExpr(List<Expression> elements, boolean isRow, boolean rowKeyword) {
+        this(elements, isRow, rowKeyword, false);
+    }
+
+    public ArrayExpr(List<Expression> elements, boolean isRow, boolean rowKeyword, boolean bareArrayConstructor) {
         this.elements = elements;
         this.isRow = isRow;
         this.rowKeyword = rowKeyword;
+        this.bareArrayConstructor = bareArrayConstructor;
     }
 
     /** Convenience constructor for non-ROW arrays. */

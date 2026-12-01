@@ -25,9 +25,12 @@ AS $$
   SELECT p.first_name || ' ' || p.last_name
 $$;
 
--- begin-expected-error
--- message-like: syntax error
--- end-expected-error
+-- begin-expected
+-- columns: person_id|rendered_name
+-- row: 1|Alice Zeal
+-- row: 2|Bob Yellow
+-- row: 3|Cara Yellow
+-- end-expected
 SELECT person_id, full_name(name) AS rendered_name
 FROM people
 ORDER BY person_id;

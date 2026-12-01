@@ -65,7 +65,8 @@ class RelationKindTest {
         assertState("42809", "INSERT INTO rkt_mv VALUES (9,'z')");
         assertState("42809", "UPDATE rkt_mv SET j = 'x'");
         assertState("42809", "DELETE FROM rkt_mv");
-        assertState("42809", "MERGE INTO rkt_mv t USING rkt_t s ON t.i = s.i"
+        // PG18 reports feature-not-supported (0A000) for MERGE on a materialized view.
+        assertState("0A000", "MERGE INTO rkt_mv t USING rkt_t s ON t.i = s.i"
                 + " WHEN MATCHED THEN DELETE");
         assertEquals("2", scalar("SELECT count(*)::text FROM rkt_mv"));
     }

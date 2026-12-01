@@ -390,6 +390,8 @@ class SelectParser {
             int saved = parser.position();
             parser.advance(); // consume INTO
             boolean tempFlag = parser.matchKeyword("TEMPORARY") || parser.matchKeyword("TEMP");
+            // TABLE is an optional noise word: PG accepts both INTO t and INTO TABLE t.
+            parser.matchKeyword("TABLE");
             String tbl = parser.readIdentifier();
             String sch = null;
             if (parser.match(TokenType.DOT)) {
@@ -2131,19 +2133,8 @@ class SelectParser {
 
     SelectStmt parseTableCommand() {
         parser.expectKeyword("TABLE");
-        // TABLE (SELECT ...): execute the inner subquery and return its results
-        if (parser.check(TokenType.LEFT_PAREN)) {
-            parser.advance(); // consume (
-            Statement subStmt = parser.parseSelect();
-            subStmt = tryParseSetOp(subStmt);
-            parser.expect(TokenType.RIGHT_PAREN);
-            // Build: SELECT * FROM (inner_select) AS __table_subquery__
-            List<SelectStmt.SelectTarget> targets = Cols.listOf(
-                    new SelectStmt.SelectTarget(new WildcardExpr(), null));
-            List<SelectStmt.FromItem> from = Cols.listOf(
-                    new SelectStmt.SubqueryFrom(subStmt, "__table_subquery__", false, null));
-            return new SelectStmt(false, targets, from, null, null, null, null, null, null, null);
-        }
+        // TABLE takes a relation name (and optionally ONLY or *), never a parenthesised query:
+        // PostgreSQL reads TABLE (SELECT ...) as a syntax error at the opening paren.
         // TABLE names a relation the same way a FROM item does, so it takes ONLY and the trailing
         // star too. Reading a bare name only made "TABLE ONLY t" a syntax error.
         boolean only = parser.matchKeyword("ONLY");

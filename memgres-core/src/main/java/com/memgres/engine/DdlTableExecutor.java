@@ -53,6 +53,7 @@ class DdlTableExecutor {
         if (fields == null) return null;
         List<Column> cols = new ArrayList<>();
         for (CreateTypeStmt.CompositeField field : fields) {
+            DdlDefinitionChecks.rejectPseudoType(field.name(), field.typeName());
             DdlExecutor.ResolvedType fieldType = ddl.resolveColumnType(field.typeName(), null);
             cols.add(new Column(field.name(), fieldType.dataType(), true, false, null,
                     fieldType.enumTypeName(), null, null, null, false,
@@ -142,7 +143,16 @@ class DdlTableExecutor {
         Schema schema = executor.database.getOrCreateSchema(schemaName);
 
         // A schema holds one relation of a given name whatever its kind, so a view, sequence or
-        // index of this name blocks the table just as another table would.
+        // index of this name blocks the table just as another table would. A relation another
+        // session created in a transaction that has not committed is invisible to reads but
+        // still owns the name; reporting 42P07 here is what prevents this CREATE from overwriting
+        // that session's uncommitted table (and that session's ROLLBACK from deleting ours).
+        Table rawExisting = executor.database.rawTable(schemaName, stmt.name());
+        if (rawExisting != null
+                && executor.database.hiddenFrom(rawExisting)
+                && RelationNamespace.kindOf(executor.database, schemaName, stmt.name()) == null) {
+            throw new MemgresException("relation \"" + stmt.name() + "\" already exists", "42P07");
+        }
         if (RelationNamespace.kindOf(executor.database, schemaName, stmt.name()) != null) {
             if (stmt.ifNotExists()) {
                 if (executor.session != null) {
@@ -401,6 +411,7 @@ class DdlTableExecutor {
             // while it is still reading the definition, ahead of the names the columns were given
             // and of anything their DEFAULTs say. A width the type cannot have is part of settling
             // that, and so is reported from here too.
+            DdlDefinitionChecks.rejectPseudoType(def.name(), def.typeName());
             DdlExecutor.ResolvedType resolved = ddl.resolveColumnType(def.typeName(), def.precision());
             // A collation the database does not hold is not one a column can be declared with,
             // and PostgreSQL settles that where the clause is written -- resolving the name the
@@ -827,7 +838,7 @@ class DdlTableExecutor {
         // forgotten -- another schema's relation of the name is a different relation.
         executor.database.clearRuleHistory(schemaName, stmt.name());
         executor.database.markUncommittedObject(table, executor.session);
-        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name()));
+        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name(), table));
 
         try {
         // ON COMMIT actions for temp tables
@@ -1325,7 +1336,7 @@ class DdlTableExecutor {
         // happened to be declared first. The indexes are looked up under the schema the
         // partitioned table itself lives in, which is not always the one the partition goes into.
         copyParentIndexes(parent, partition, parent.getSchemaName(), schemaName);
-        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name()));
+        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name(), partition));
         if (executor.session != null) {
             executor.session.noteCatalogRowsWritten(
                     CommandIdCost.forCreatedPartition(executor.database, schemaName, partition));
@@ -1767,7 +1778,10 @@ class DdlTableExecutor {
         Column keyCol = keyCols.get(keyIndex);
         Object coerced;
         try {
-            coerced = TypeCoercion.coerce(value, keyCol.getType());
+            // A partition bound is stored the way a value of the key column is stored. Reading
+            // '{9}' as a plain string made an array-keyed bound compare textually, so a row with
+            // the array {50,2} was routed into a range it was outside of.
+            coerced = TypeCoercion.coerceForStorage(value, keyCol);
         } catch (MemgresException e) {
             // Keeping a bound this engine could not read as the key's type would leave a
             // partition that routing can never match; PG rejects the definition instead.
@@ -2358,8 +2372,16 @@ class DdlTableExecutor {
      */
     private void addDropTarget(List<String[]> targets, Set<String> together, Set<String> seen,
                                String schemaHint, String written) {
-        String schema = schemaHint != null ? schemaHint : writtenSchema(written);
         String bare = RelationNamespace.bareName(written);
+        String schema = schemaHint != null ? schemaHint : writtenSchema(written);
+        // A bare name reaches the first schema on the search path that holds a relation of
+        // that name, which need not be the first schema that exists. Looking only in the
+        // schema CREATE would use lost a table that had been moved to public.
+        if (schema == null) {
+            String holder = RelationNamespace.schemaHolding(executor.database,
+                    executor.relationSearchPath(), bare);
+            if (holder != null) schema = holder;
+        }
         together.add(bare.toLowerCase(java.util.Locale.ROOT));
         // The schema the name reaches goes in beside the bare one, so that a dependent in another
         // schema that happens to share a name with something the list drops is still a dependent.
@@ -3265,7 +3287,7 @@ class DdlTableExecutor {
         // forgotten -- another schema's relation of the name is a different relation.
         executor.database.clearRuleHistory(schemaName, stmt.name());
         executor.database.markUncommittedObject(table, executor.session);
-        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name()));
+        executor.recordUndo(new Session.CreateTableUndo(schemaName, stmt.name(), table));
 
         // The rows go in under a command identifier of their own. PostgreSQL moves the counter on
         // once the relation's catalogue rows are written, so that the routine filling the

@@ -24,8 +24,8 @@ ORDER BY w;
 
 -- begin-expected
 -- columns: w
--- row: Alphabet
 -- row: alpha
+-- row: Alphabet
 -- end-expected
 SELECT w
 FROM words

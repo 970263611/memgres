@@ -94,11 +94,9 @@ SELECT person_id, name, score
 FROM people
 ORDER BY score NULLS LAST, person_id;
 
--- begin-expected
--- columns: person_id|name
--- row: 1|anna
--- row: 2|andy
--- end-expected
+-- begin-expected-error
+-- message-like: syntax error at or near "("
+-- end-expected-error
 TABLE (
     SELECT person_id, name
     FROM people

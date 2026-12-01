@@ -753,11 +753,19 @@ class StringFunctions {
                 // also why an outsized length with an empty fill is not a length error.
                 if (fill.isEmpty()) return s;
                 if (len > MAX_PAD_LENGTH) throw requestedLengthTooLarge();
-                StringBuilder sb = new StringBuilder();
-                while (characters(sb.toString()) + held < len) {
-                    sb.append(fill);
+                // Count characters as we go instead of converting the whole builder back to a
+                // String on every pass: that made padding quadratic in the requested length and
+                // let one lpad call hold a CPU for a very long time.
+                int fillChars = characters(fill);
+                int needed = len - held;
+                StringBuilder sb = new StringBuilder(needed + s.length());
+                int padded = 0;
+                while (padded < needed) {
+                    int take = Math.min(fillChars, needed - padded);
+                    sb.append(charSubstring(fill, 0, take));
+                    padded += take;
                 }
-                return charSubstring(sb.toString(), 0, len - held) + s;
+                return sb.toString() + s;
             }
             case "rpad": {
                 requireIntegerCounts(fn, ctx, "rpad", 1);
@@ -779,11 +787,19 @@ class StringFunctions {
                 // that the loop below appends an empty string forever.
                 if (fill.isEmpty()) return s;
                 if (len > MAX_PAD_LENGTH) throw requestedLengthTooLarge();
-                StringBuilder sb = new StringBuilder(s);
-                while (characters(sb.toString()) < len) {
-                    sb.append(fill);
+                // As with lpad, keep an integer character count rather than re-measuring the
+                // builder on every iteration, which was quadratic in the requested length.
+                int fillChars = characters(fill);
+                int needed = len - characters(s);
+                StringBuilder sb = new StringBuilder(len + s.length());
+                sb.append(s);
+                int padded = 0;
+                while (padded < needed) {
+                    int take = Math.min(fillChars, needed - padded);
+                    sb.append(charSubstring(fill, 0, take));
+                    padded += take;
                 }
-                return charSubstring(sb.toString(), 0, len);
+                return sb.toString();
             }
             case "position":
             case "strpos": {
@@ -829,10 +845,10 @@ class StringFunctions {
                 int held = characters(s);
                 if (n >= 0) return charSubstring(s, Math.max(0, held - n), held);
                 // A negative count says how many to leave off the front. Negating the smallest
-                // representable count leaves it where it was -- still negative -- and handing
-                // that to substring reported Java's own range complaint as an internal error.
+                // representable count leaves it where it was -- an enormous number of characters
+                // to drop, not zero: every character is left off and the answer is empty.
                 int drop = -n;
-                if (drop < 0) drop = 0;
+                if (drop < 0) drop = Integer.MAX_VALUE;
                 return drop < held ? charSubstring(s, drop, held) : "";
             }
             case "repeat": {

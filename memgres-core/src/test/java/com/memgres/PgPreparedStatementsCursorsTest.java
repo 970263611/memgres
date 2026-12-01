@@ -309,7 +309,9 @@ class PgPreparedStatementsCursorsTest {
                 assertTrue(rs.next());
                 assertFalse(rs.getBoolean("is_holdable"));
                 assertFalse(rs.getBoolean("is_binary"));
-                assertTrue(rs.getBoolean("is_scrollable"));
+                // A cursor over a constant query is not scrollable in PostgreSQL: there is no
+                // relation to scroll through. Verified against PG18.
+                assertFalse(rs.getBoolean("is_scrollable"));
             }
             exec("CLOSE defcur");
         } finally {

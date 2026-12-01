@@ -2,6 +2,7 @@ package com.memgres.pgwire;
 
 import com.memgres.engine.Column;
 import com.memgres.engine.DataType;
+import com.memgres.engine.MemgresException;
 import com.memgres.engine.PgInterval;
 import com.memgres.engine.TypeCoercion;
 import com.memgres.engine.util.Strs;
@@ -282,21 +283,30 @@ class PgWireBinaryCodec {
     // ---- Decoding: binary arrays ----
 
     private static String decodeBinaryInt4Array(byte[] bytes) {
+        // A binary parameter is client-supplied: a negative element count or element length used
+        // to leave the loop offset unchanged (or walk off the array), spinning forever or
+        // throwing an index error out of Bind. Bound every count against the bytes actually sent.
+        if (bytes.length < 20) throw badBinaryArray();
         int offset = 0;
         int ndim = readInt4(bytes, offset); offset += 4;
         offset += 4; // flags
         offset += 4; // element OID
+        if (ndim < 0 || ndim > 1) throw badBinaryArray(); // this decoder emits one dimension only
         if (ndim == 0) return "{}";
+        if (bytes.length - offset < 8) throw badBinaryArray();
         int nelems = readInt4(bytes, offset); offset += 4;
         offset += 4; // lower bound
+        if (nelems < 0 || nelems > (bytes.length - offset) / 4) throw badBinaryArray();
         StringBuilder sb = new StringBuilder("{");
         for (int i = 0; i < nelems; i++) {
             if (i > 0) sb.append(',');
+            if (bytes.length - offset < 4) throw badBinaryArray();
             int len = readInt4(bytes, offset); offset += 4;
             if (len == -1) {
                 sb.append("NULL");
             } else {
-                int val = readInt4(bytes, offset); offset += len;
+                if (len != 4 || bytes.length - offset < 4) throw badBinaryArray();
+                int val = readInt4(bytes, offset); offset += 4;
                 sb.append(val);
             }
         }
@@ -305,20 +315,29 @@ class PgWireBinaryCodec {
     }
 
     private static String decodeBinaryTextArray(byte[] bytes) {
+        // As with int4[], the counts and lengths come from the client. Without these checks a
+        // negative length fed new String() an out-of-range bound and a huge one walked off the
+        // array; both escaped Bind as raw Java exceptions.
+        if (bytes.length < 20) throw badBinaryArray();
         int offset = 0;
         int ndim = readInt4(bytes, offset); offset += 4;
         offset += 4; // flags
         offset += 4; // element OID
+        if (ndim < 0 || ndim > 1) throw badBinaryArray();
         if (ndim == 0) return "{}";
+        if (bytes.length - offset < 8) throw badBinaryArray();
         int nelems = readInt4(bytes, offset); offset += 4;
         offset += 4; // lower bound
+        if (nelems < 0 || nelems > (bytes.length - offset) / 4) throw badBinaryArray();
         StringBuilder sb = new StringBuilder("{");
         for (int i = 0; i < nelems; i++) {
             if (i > 0) sb.append(',');
+            if (bytes.length - offset < 4) throw badBinaryArray();
             int len = readInt4(bytes, offset); offset += 4;
             if (len == -1) {
                 sb.append("NULL");
             } else {
+                if (len < 0 || len > bytes.length - offset) throw badBinaryArray();
                 String elem = new String(bytes, offset, len, StandardCharsets.UTF_8);
                 sb.append('"').append(elem.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
                 offset += len;
@@ -326,6 +345,11 @@ class PgWireBinaryCodec {
         }
         sb.append('}');
         return sb.toString();
+    }
+
+    /** The SQLSTATE and wording PostgreSQL uses when a binary array's shape is not readable. */
+    private static MemgresException badBinaryArray() {
+        return new MemgresException("malformed binary array value", "22P02");
     }
 
     // ---- Encoding: binary values for DataRow (writes to ByteBuf) ----

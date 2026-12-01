@@ -1062,12 +1062,7 @@ class CastEvaluator {
                 if (val instanceof java.time.LocalDate) {
                     java.time.LocalDate ld = (java.time.LocalDate) val;
                     String datestyle = (executor.session != null) ? executor.session.getGucSettings().get("datestyle") : "ISO, MDY";
-                    if (datestyle != null && datestyle.toLowerCase(java.util.Locale.ROOT).contains("german")) {
-                        return ld.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy"));
-                    } else if (datestyle != null && datestyle.toLowerCase(java.util.Locale.ROOT).contains("sql")) {
-                        return ld.format(java.time.format.DateTimeFormatter.ofPattern("MM/dd/yyyy"));
-                    }
-                    return ld.toString();
+                    return TypeCoercion.formatDate(ld, datestyle);
                 }
                 // PgInterval to text: respect IntervalStyle GUC
                 if (val instanceof PgInterval) {

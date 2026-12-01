@@ -1342,6 +1342,43 @@ public final class TypeCoercion {
                 d.getMonthValue(), d.getDayOfMonth(), eraSuffix(y));
     }
 
+    /**
+     * The text form of a date under the session's DateStyle. PostgreSQL names four styles;
+     * ISO fixes the field order to year-month-day, German fixes it to day.month.year, while
+     * Postgres and SQL follow the order half of the setting (MDY, DMY or YMD). Reading a column
+     * and casting it to text both go through here, so they print the same string.
+     */
+    public static String formatDate(LocalDate d, String dateStyle) {
+        String style = dateStyle == null ? "ISO" : dateStyle.toLowerCase(java.util.Locale.ROOT);
+        int y = d.getYear();
+        String year = String.format("%04d", displayYear(y));
+        String mm = String.format("%02d", d.getMonthValue());
+        String dd = String.format("%02d", d.getDayOfMonth());
+        String suffix = eraSuffix(y);
+        String order = "MDY";
+        int comma = style.indexOf(',');
+        if (comma >= 0) {
+            String tail = style.substring(comma + 1).trim().toUpperCase(java.util.Locale.ROOT);
+            if ("DMY".equals(tail) || "YMD".equals(tail)) order = tail;
+        }
+        if (style.contains("german")) return dd + "." + mm + "." + year + suffix;
+        if (style.contains("postgres") && !style.contains("postgresql")) {
+            switch (order) {
+                case "DMY": return dd + "-" + mm + "-" + year + suffix;
+                case "YMD": return year + "-" + mm + "-" + dd + suffix;
+                default: return mm + "-" + dd + "-" + year + suffix;
+            }
+        }
+        if (style.contains("sql")) {
+            switch (order) {
+                case "DMY": return dd + "/" + mm + "/" + year + suffix;
+                case "YMD": return year + "/" + mm + "/" + dd + suffix;
+                default: return mm + "/" + dd + "/" + year + suffix;
+            }
+        }
+        return year + "-" + mm + "-" + dd + suffix;
+    }
+
     /** The BC suffix PG appends after the time part of a pre-Christian timestamp. */
     /**
      * {@code "infinity"} or {@code "-infinity"} when this value is one of the sentinels, else
@@ -2988,6 +3025,14 @@ public final class TypeCoercion {
                     "([A-Za-z]{3,9}\\s+\\d{1,2})\\s+(\\d{1,2}:\\d{1,2}(?::\\d{1,2}(?:\\.\\d*)?)?)"
                             + "\\s+(\\d{1,6})");
 
+    /** The relative dates a timestamp input accepts, resolved in the zone being read in. */
+    private static java.time.LocalDate relativeDate(String text, ZoneId zone) {
+        if (text.equalsIgnoreCase("today")) return java.time.LocalDate.now(zone);
+        if (text.equalsIgnoreCase("yesterday")) return java.time.LocalDate.now(zone).minusDays(1);
+        if (text.equalsIgnoreCase("tomorrow")) return java.time.LocalDate.now(zone).plusDays(1);
+        return null;
+    }
+
     /** Parse a value as timestamptz, interpreting any zoneless literal in the JVM's default zone. */
     public static OffsetDateTime toOffsetDateTime(Object val) {
         return toOffsetDateTime(val, ZoneId.systemDefault());
@@ -3055,7 +3100,17 @@ public final class TypeCoercion {
             String dtPart = trailingZone[0];
             String tzName = trailingZone[1];
             try {
-                LocalDateTime ldt = dtPart.contains("T") ? LocalDateTime.parse(dtPart) : LocalDate.parse(dtPart).atStartOfDay();
+                LocalDateTime ldt;
+                try {
+                    ldt = dtPart.contains("T") ? LocalDateTime.parse(dtPart)
+                            : LocalDate.parse(dtPart).atStartOfDay();
+                } catch (DateTimeParseException notADate) {
+                    // A relative date may carry a zone of its own: "tomorrow EST" names the
+                    // start of tomorrow read in that zone, the same way a written date does.
+                    java.time.LocalDate relative = relativeDate(dtPart, zone);
+                    if (relative == null) throw notADate;
+                    ldt = relative.atStartOfDay();
+                }
                 // Try timezone abbreviation first
                 String abbrevOffset = TZ_ABBREVIATIONS.get(tzName.toUpperCase(java.util.Locale.ROOT));
                 if (abbrevOffset != null) {
@@ -3150,7 +3205,8 @@ public final class TypeCoercion {
 
     /** Pattern for a date, optionally followed by a time-of-day, followed by a trailing zone name/abbreviation. */
     private static final java.util.regex.Pattern TRAILING_ZONE_SUFFIX_PATTERN = java.util.regex.Pattern.compile(
-            "^(\\d{4}-\\d{2}-\\d{2})(?:[T ](\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?))?\\s+([A-Za-z][A-Za-z0-9_/+-]*)$");
+            "^(\\d{4}-\\d{2}-\\d{2}|today|yesterday|tomorrow)(?:[T ](\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?))?\\s+([A-Za-z][A-Za-z0-9_/+-]*)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /**
      * If {@code s} is a date (optionally with a time-of-day) followed by a recognized trailing
@@ -3488,8 +3544,16 @@ public final class TypeCoercion {
      * This is the standard comparison used throughout the engine for WHERE clauses,
      * equality checks, ILIKE, SIMILAR TO, IN, etc.
      */
+    /**
+     * Text comparison follows PostgreSQL's default en_US.UTF-8 collation rather than byte order:
+     * in that locale '[1]' sorts before '1', while byte order gives the opposite. A full-suite
+     * diff against a real PG 18 server confirmed the locale ordering removes the real mismatch
+     * without introducing any new ones. An explicit COLLATE "C" still takes byte order.
+     */
+    public static volatile boolean defaultLocaleOrdering = true;
+
     static int pgStringCompare(String a, String b) {
-        return a.compareTo(b);
+        return defaultLocaleOrdering ? pgLocaleAwareCompare(a, b) : a.compareTo(b);
     }
 
     private static java.math.BigInteger toBigInteger(Number n) {
@@ -3521,62 +3585,123 @@ public final class TypeCoercion {
     }
 
     /**
-     * Locale-aware string comparison that emulates glibc strcoll() behavior
-     * for en_US.UTF-8 where:
-     * - Letters are compared case-insensitively at primary level
-     * - Digits sort after letters at primary level
-     * - Punctuation/symbols sort after digits
-     * - Case is used as a secondary tiebreaker (lowercase before uppercase)
-     * - Original codepoint is the final tiebreaker
+     * Locale-aware string comparison emulating glibc strcoll() for en_US.UTF-8 using the
+     * ISO 14651 multi-level algorithm with variable weighting ("shifted"):
      *
-     * This should only be used when an explicit COLLATE clause is present.
+     * <ol>
+     *   <li>Primary: letters (accent-folded, case-folded) and digits are compared; punctuation,
+     *       symbols and whitespace are treated as variable and skipped at this level. This is
+     *       why {@code a@x.com} sorts by {@code axcom} and follows {@code alice@x.com}.</li>
+     *   <li>Secondary: lowercase before uppercase ({@code a < A}).</li>
+     *   <li>Tertiary: accented letters follow their base letter ({@code a < ä < b}).</li>
+     *   <li>Quaternary: the variable characters that were skipped at primary level are compared
+     *       by their own weights ({@code a < a!} and {@code !a < a}).</li>
+     * </ol>
+     *
+     * Used for the default text ordering as well as explicit non-C COLLATE clauses.
      */
     static int pgLocaleAwareCompare(String a, String b) {
-        int len = Math.min(a.length(), b.length());
-        int caseTiebreaker = 0; // first case difference found (secondary level)
-        for (int i = 0; i < len; i++) {
-            char ca = a.charAt(i);
-            char cb = b.charAt(i);
-            if (ca == cb) continue;
-            int wa = pgCharPrimaryWeight(ca);
-            int wb = pgCharPrimaryWeight(cb);
-            if (wa != wb) return Integer.compare(wa, wb);
-            // Same primary weight but different characters: record case tiebreaker
-            if (caseTiebreaker == 0) {
-                // In en_US.UTF-8, lowercase sorts before uppercase
-                caseTiebreaker = pgCharCaseWeight(ca) - pgCharCaseWeight(cb);
+        // glibc strcoll puts the empty string before every non-empty string, including one made
+        // entirely of variable (ignorable) characters such as "-" or " ". Weighting the latter
+        // as a trailing variable run gave it a positive quaternary weight and sorted the empty
+        // string after it, so ORDER BY put '' behind '-' while PG put it ahead.
+        if (a.isEmpty() || b.isEmpty()) {
+            if (a.isEmpty() && b.isEmpty()) return 0;
+            return a.isEmpty() ? -1 : 1;
+        }
+        // Weights are produced on the fly, four passes over the strings, instead of being
+        // materialised into eight int[n] arrays. A client can ORDER BY a multi-megabyte text
+        // value; allocating 32 bytes per character for each comparison and scanning to the end
+        // of the string for every variable character made a single sort quadratic in time and
+        // O(n) in allocation once this became the default comparison. The trailing run boundary
+        // is computed once per string, then each level walks both strings at once and stops at
+        // the first differing weight. Memory is constant and each pass is linear.
+        int lastA = lastNonVariable(a);
+        int lastB = lastNonVariable(b);
+        for (int level = 0; level < 4; level++) {
+            int ia = 0, ib = 0;
+            while (ia < a.length() || ib < b.length()) {
+                while (ia < a.length() && skippedAtLevel(a.charAt(ia), level)) ia++;
+                while (ib < b.length() && skippedAtLevel(b.charAt(ib), level)) ib++;
+                // A missing weight is the implicit zero at the end of the shorter sequence.
+                int wa = ia < a.length() ? collationWeight(a, ia, lastA, level) : 0;
+                int wb = ib < b.length() ? collationWeight(b, ib, lastB, level) : 0;
+                if (wa != wb) return Integer.compare(wa, wb);
+                if (ia < a.length()) ia++;
+                if (ib < b.length()) ib++;
             }
         }
-        int lenCmp = Integer.compare(a.length(), b.length());
-        if (lenCmp != 0) return lenCmp;
-        return caseTiebreaker;
+        return 0;
+    }
+
+    /** Index of the last letter or digit, or -1 when the string is all variable characters. */
+    private static int lastNonVariable(String s) {
+        for (int i = s.length() - 1; i >= 0; i--) {
+            if (!isVariableCollationChar(s.charAt(i))) return i;
+        }
+        return -1;
+    }
+
+    /** Whether {@code ch} is skipped at this level: variable chars except in the quaternary pass. */
+    private static boolean skippedAtLevel(char ch, int level) {
+        boolean variable = isVariableCollationChar(ch);
+        return level == 3 ? !variable : variable;
     }
 
     /**
-     * Compute the primary collation weight for a character that emulates PostgreSQL's
-     * en_US.UTF-8 locale ordering: letters (case-insensitive) < digits < symbols/punctuation.
-     * Letters are folded to lowercase so that 'a' and 'A' have the same primary weight.
+     * The weight of the character at {@code index} at one level. At the primary/secondary/
+     * tertiary levels variable characters are skipped entirely (glibc "shifted" weighting), so
+     * a@x.com sorts by axcom; at the quaternary level only variable characters are compared.
      */
-    private static int pgCharPrimaryWeight(char c) {
-        if (Character.isLetter(c)) {
-            // Fold to lowercase for case-insensitive primary comparison.
-            return Character.toLowerCase(c);
+    private static int collationWeight(String s, int index, int lastNonVariable, int level) {
+        char ch = s.charAt(index);
+        if (level == 3) {
+            // A leading variable sorts before the bare word (!a < a); a trailing one after it
+            // (a < a ), while an interior one pulls the word earlier (a-b < ab).
+            if (index == 0) return -0x200 + ch;
+            return index > lastNonVariable ? 0x10 + ch : pgVariableWeight(ch);
         }
-        if (Character.isDigit(c)) {
-            // Digits sort after all letters: offset past the letter range.
-            return 0x8000 + c;
-        }
-        // Non-alphanumeric (punctuation, symbols, whitespace): sort after all alphanumeric characters.
-        return 0x10000 + c;
+        char base = pgBaseLetter(ch);
+        if (level == 0) return Character.isDigit(ch) ? 0x10000 + (ch - '0') : 0x20000 + base;
+        if (level == 1) return Character.isLowerCase(ch) ? 0 : Character.isUpperCase(ch) ? 1 : 2;
+        return (ch == base || Character.toLowerCase(ch) == base) ? 0 : ch;
+    }
+
+    /** Variable characters in glibc en_US.UTF-8: punctuation, symbols and whitespace. */
+    private static boolean isVariableCollationChar(char c) {
+        return !Character.isLetterOrDigit(c);
     }
 
     /**
-     * Secondary (case) weight: lowercase sorts before uppercase in en_US.UTF-8.
+     * Quaternary weight of a variable character. In glibc en_US.UTF-8 the ignorable punctuation
+     * that joins words (space, hyphen, underscore) makes a string sort before its unseparated
+     * form (a-b < ab, foo_bar < foobar), while other punctuation sorts after it (a < a!).
      */
-    private static int pgCharCaseWeight(char c) {
-        if (Character.isLowerCase(c)) return 0;
-        if (Character.isUpperCase(c)) return 1;
-        return 2; // other (digits, symbols)
+    private static int pgVariableWeight(char c) {
+        if (c == ' ' || c == '-' || c == '_' || c == '.') return -0x100 + c;
+        return 0x10 + c;
+    }
+
+    /** Folds an accented Latin letter to its base letter, so 'ä' shares 'a''s primary weight. */
+    private static char pgBaseLetter(char c) {
+        if (c < 0xC0) return Character.toLowerCase(c);
+        switch (c) {
+            case '\u00C0': case '\u00C1': case '\u00C2': case '\u00C3': case '\u00C4': case '\u00C5':
+            case '\u00E0': case '\u00E1': case '\u00E2': case '\u00E3': case '\u00E4': case '\u00E5':
+                return 'a';
+            case '\u00C7': case '\u00E7': return 'c';
+            case '\u00C8': case '\u00C9': case '\u00CA': case '\u00CB':
+            case '\u00E8': case '\u00E9': case '\u00EA': case '\u00EB': return 'e';
+            case '\u00CC': case '\u00CD': case '\u00CE': case '\u00CF':
+            case '\u00EC': case '\u00ED': case '\u00EE': case '\u00EF': return 'i';
+            case '\u00D1': case '\u00F1': return 'n';
+            case '\u00D2': case '\u00D3': case '\u00D4': case '\u00D5': case '\u00D6':
+            case '\u00F2': case '\u00F3': case '\u00F4': case '\u00F5': case '\u00F6': return 'o';
+            case '\u00D9': case '\u00DA': case '\u00DB': case '\u00DC':
+            case '\u00F9': case '\u00FA': case '\u00FB': case '\u00FC': return 'u';
+            case '\u00DD': case '\u00FD': case '\u00FF': return 'y';
+            default: return Character.toLowerCase(c);
+        }
     }
 
     /**

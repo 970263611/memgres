@@ -1494,9 +1494,10 @@ class SqlJsonStandardTest {
         exec("INSERT INTO ij_sel VALUES ('{\"a\":1}'),('not json'),('[1,2]')");
         try (Statement s = conn.createStatement();
              ResultSet rs = s.executeQuery("SELECT data IS JSON AS is_j FROM ij_sel ORDER BY data")) {
+            // PG18 default en_US.UTF-8 collation puts '{"a":1}' before 'not json'.
             assertTrue(rs.next()); assertEquals("t", rs.getString(1)); // '[1,2]'
-            assertTrue(rs.next()); assertEquals("f", rs.getString(1)); // 'not json'
             assertTrue(rs.next()); assertEquals("t", rs.getString(1)); // '{"a":1}'
+            assertTrue(rs.next()); assertEquals("f", rs.getString(1)); // 'not json'
             assertFalse(rs.next());
         }
     }

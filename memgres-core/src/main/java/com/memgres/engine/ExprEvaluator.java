@@ -3515,6 +3515,9 @@ class ExprEvaluator {
             // expression directly underneath instead let the innermost type's name out.
             Expression beneath = cast.expr();
             while (beneath instanceof CastExpr) beneath = ((CastExpr) beneath).expr();
+            // A scalar subquery has no name of its own: ((SELECT 42))::text is a ?column?,
+            // but a subquery that names its target keeps that name through a cast.
+            if (beneath instanceof SubqueryExpr) return exprToAlias(beneath);
             String inner = exprToAlias(beneath);
             return "?column?".equals(inner) ? castTypeToColumnName(cast.typeName()) : inner;
         }
@@ -3537,7 +3540,18 @@ class ExprEvaluator {
         if (expr instanceof JsonValueExpr) return "json_value";
         if (expr instanceof JsonQueryExpr) return "json_query";
         if (expr instanceof JsonExistsExpr) return "json_exists";
-        if (expr instanceof CaseExpr) return "case";
+        if (expr instanceof CaseExpr) {
+            CaseExpr c = (CaseExpr) expr;
+            // PostgreSQL takes a CASE column's name from its ELSE expression, not from
+            // the WHEN results. An unnamed ELSE (a literal, an arithmetic expression,
+            // another CASE) falls back to "case"; a scalar subquery in ELSE is explicitly
+            // unnamed and so labels the column "?column?".
+            if (c.elseExpr() != null) {
+                String alias = caseElseAlias(c.elseExpr());
+                if (alias != null) return alias;
+            }
+            return "case";
+        }
         if (expr instanceof ArrayExpr) return ((ArrayExpr) expr).isRow() ? "row" : "array";
         if (expr instanceof ExistsExpr) return "exists";
         if (expr instanceof Literal) return "?column?";
@@ -3548,6 +3562,20 @@ class ExprEvaluator {
         // labelled array rather than ?column?.
         if (expr instanceof SubscriptExpr) return exprToAlias(((SubscriptExpr) expr).base());
         return "?column?";
+    }
+
+    /**
+     * The name PostgreSQL derives for a CASE from its ELSE expression, or null when the
+     * ELSE supplies no name and the CASE falls back to the literal "case" label.
+     */
+    private String caseElseAlias(Expression e) {
+        if (e instanceof CastExpr) return caseElseAlias(((CastExpr) e).expr());
+        if (e instanceof CollateExpr) return caseElseAlias(((CollateExpr) e).expr());
+        if (e instanceof SubqueryExpr) return exprToAlias(e);
+        if (e instanceof Literal || e instanceof BinaryExpr || e instanceof CustomOperatorExpr
+                || e instanceof CaseExpr) return null;
+        String alias = exprToAlias(e);
+        return "?column?".equals(alias) ? null : alias;
     }
 
     /**
@@ -5092,6 +5120,94 @@ class ExprEvaluator {
             return DataType.TEXT_ARRAY;
         }
         return DataType.TEXT;
+    }
+
+    /**
+     * True when an ORDER BY key sorts with the C collation the way a PostgreSQL {@code name}
+     * value does. {@code name} has {@code typcollation = C}, and that collation rides along when
+     * the value is cast to text or concatenated with a literal: {@code collname::text} and
+     * {@code collname || 'x'} still order byte-wise, while a plain text column orders by the
+     * locale. The values themselves are plain Strings at run time, so the collation has to be
+     * recovered from the expression that produced them.
+     *
+     * <p>An explicit COLLATE wins: asking for the default collation on a name-derived value
+     * switches it back to locale ordering, exactly as in PostgreSQL.
+     */
+    boolean orderKeyUsesCByteOrder(Expression expr, List<RowContext.TableBinding> bindings) {
+        if (expr == null) return false;
+        if (expr instanceof CollateExpr) {
+            String col = ((CollateExpr) expr).collation();
+            return col != null && TypeCoercion.isBinaryCollation(
+                    TypeCoercion.localeOfCollation(executor.database, col));
+        }
+        if (expr instanceof ColumnRef) {
+            return inferTypeFromContext(expr, bindings) == DataType.NAME;
+        }
+        if (expr instanceof CastExpr) {
+            // name::text keeps the C collation of its source; text::name is C too.
+            Expression inner = ((CastExpr) expr).expr();
+            return inferTypeFromContext(inner, bindings) == DataType.NAME
+                    || orderKeyUsesCByteOrder(inner, bindings)
+                    || "name".equalsIgnoreCase(((CastExpr) expr).typeName());
+        }
+        if (expr instanceof BinaryExpr) {
+            BinaryExpr b = (BinaryExpr) expr;
+            if (b.op() == BinaryExpr.BinOp.CONCAT) {
+                return orderKeyUsesCByteOrder(b.left(), bindings)
+                        || orderKeyUsesCByteOrder(b.right(), bindings);
+            }
+        }
+        if (expr instanceof FunctionCallExpr) {
+            // Functions such as replace(grantee::text, ...) inherit the collation of their
+            // arguments: when an argument came from a name column the result still sorts in
+            // C byte order, even though its type is text.
+            for (Expression arg : ((FunctionCallExpr) expr).args()) {
+                if (orderKeyUsesCByteOrder(arg, bindings)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The collation an ordering or aggregate key sorts by, recovered from the expression that
+     * produced it. A value is only a String at run time; the collation PostgreSQL gave it lives
+     * on the column it was read from, or on the COLLATE clause written over it. Without this,
+     * a column declared {@code text COLLATE "C"} was ordered by the database's default locale
+     * wherever the comparison read only the value.
+     */
+    String orderKeyCollation(Expression expr, List<RowContext.TableBinding> bindings) {
+        if (expr == null) return null;
+        if (expr instanceof CollateExpr) return ((CollateExpr) expr).collation();
+        if (expr instanceof ColumnRef) {
+            ColumnRef ref = (ColumnRef) expr;
+            if (bindings != null) {
+                for (RowContext.TableBinding b : bindings) {
+                    if (b.table() == null) continue;
+                    if (ref.table() != null && !ref.table().equalsIgnoreCase(b.alias())
+                            && !ref.table().equalsIgnoreCase(b.table().getName())) continue;
+                    int idx = b.table().getColumnIndex(ref.column());
+                    if (idx >= 0) {
+                        String found = b.table().getColumns().get(idx).getCollation();
+                        if (found != null) return found;
+                    }
+                }
+            }
+            Column outer = columnFromOuterContexts(ref);
+            return outer == null ? null : outer.getCollation();
+        }
+        if (expr instanceof CastExpr) return orderKeyCollation(((CastExpr) expr).expr(), bindings);
+        if (expr instanceof BinaryExpr) {
+            BinaryExpr b = (BinaryExpr) expr;
+            String left = orderKeyCollation(b.left(), bindings);
+            return left != null ? left : orderKeyCollation(b.right(), bindings);
+        }
+        if (expr instanceof FunctionCallExpr) {
+            for (Expression arg : ((FunctionCallExpr) expr).args()) {
+                String found = orderKeyCollation(arg, bindings);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     /**

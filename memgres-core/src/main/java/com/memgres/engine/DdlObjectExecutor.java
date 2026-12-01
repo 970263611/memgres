@@ -515,12 +515,41 @@ class DdlObjectExecutor {
             throw new MemgresException("cannot alter type \"" + shown + "\" because column \""
                     + found.get(0)[2] + "\" uses it", "0A000");
         }
+        // A view that reads the type in a cast holds a dependency on its layout just as a table
+        // column does, through the rule that stores the view's query. PostgreSQL refuses the same
+        // attribute change there. The written type name survives in the view's source text even
+        // when the value is a NULL cast, which is the case the column scan above cannot see.
+        String bareType = shown.contains(".") ? shown.substring(shown.lastIndexOf('.') + 1) : shown;
+        for (Database.ViewDef vd : executor.database.getViews().values()) {
+            String sql = vd.sourceSQL() != null ? vd.sourceSQL()
+                    : (vd.query() != null ? SqlUnparser.toSql(vd.query()) : null);
+            if (sql == null) continue;
+            if (mentionsTypeName(sql, bareType)) {
+                throw new MemgresException("cannot alter type \"" + shown
+                        + "\" because view \"" + vd.name() + "\" uses it", "0A000");
+            }
+        }
         if (typedTable != null && !cascade) {
             MemgresException e = new MemgresException("cannot alter type \"" + shown
                     + "\" because it is the type of a typed table", "2BP01");
             e.setHint("Use ALTER ... CASCADE to alter the typed tables too.");
             throw e;
         }
+    }
+
+    /** Whether a view's stored SQL names this type in a cast or a declaration. */
+    private static boolean mentionsTypeName(String sql, String typeName) {
+        String lower = sql.toLowerCase(java.util.Locale.ROOT);
+        String name = typeName.toLowerCase(java.util.Locale.ROOT);
+        int at = 0;
+        while ((at = lower.indexOf(name, at)) >= 0) {
+            int end = at + name.length();
+            boolean boundaryBefore = at == 0 || !Character.isLetterOrDigit(lower.charAt(at - 1));
+            boolean boundaryAfter = end == lower.length() || !Character.isLetterOrDigit(lower.charAt(end));
+            if (boundaryBefore && boundaryAfter) return true;
+            at = end;
+        }
+        return false;
     }
 
     /**
@@ -1315,7 +1344,9 @@ class DdlObjectExecutor {
     QueryResult executeCreateFunction(CreateFunctionStmt stmt) {
         SchemaQualifier.requireSchema(executor.database, executor.session, stmt.schema());
         rejectOutParameterAfterDefault(stmt);
-        if ("pg_catalog".equalsIgnoreCase(stmt.schema())) {
+        // Naming pg_catalog explicitly is allowed for a superuser, as in PostgreSQL. Falling into
+        // it implicitly (the search path exhausted its user schemas) is refused to everyone.
+        if ("pg_catalog".equalsIgnoreCase(stmt.schema()) && !executor.isCurrentUserSuperuser()) {
             throw new MemgresException("permission denied to create function in schema pg_catalog", "42501");
         }
         if (stmt.schema() == null) {
@@ -3543,8 +3574,16 @@ class DdlObjectExecutor {
     private boolean dropTargetPresent(DropStmt stmt) {
         switch (stmt.objectType()) {
             case VIEW:
-            case MATERIALIZED_VIEW:
-                return executor.database.getView(stmt.name()) != null;
+            case MATERIALIZED_VIEW: {
+                // The same name written bare and written with a schema can name two different
+                // objects. A qualified name has to be looked for in the schema it names, or a
+                // later name in the list is mistaken for the one an earlier name just dropped.
+                String written = stmt.schema() != null ? stmt.schema()
+                        : SchemaQualifier.qualifierOf(stmt.name());
+                return written != null
+                        ? executor.database.getView(written, RelationNamespace.bareName(stmt.name())) != null
+                        : executor.database.getView(stmt.name()) != null;
+            }
             case TYPE:
             case DOMAIN:
                 return TypeNamespace.resolveParts(executor.database, executor.session,
@@ -3834,7 +3873,15 @@ class DdlObjectExecutor {
     private void dropView(DropStmt stmt, Set<String> together) {
         // A materialized view is a different kind of object from a view, and dropping one by the
         // wrong name would destroy stored data on what is usually a typo.
-        Database.ViewDef existing = executor.database.getView(stmt.name());
+        // A written schema limits the lookup to that schema. Falling back to a view of the
+        // same name elsewhere made DROP public.v take a view that only existed in another
+        // schema, where PostgreSQL says the named view does not exist.
+        String bareDropName = RelationNamespace.bareName(stmt.name());
+        String writtenDropSchema = stmt.schema() != null ? stmt.schema()
+                : SchemaQualifier.qualifierOf(stmt.name());
+        Database.ViewDef existing = writtenDropSchema != null
+                ? executor.database.getView(writtenDropSchema, bareDropName)
+                : executor.database.getView(stmt.name());
         boolean wantMaterialized = stmt.objectType() == DropStmt.ObjectType.MATERIALIZED_VIEW;
         // A sequence or an index of this name is the wrong kind of relation too, and IF EXISTS
         // does not turn the wrong kind into "nothing to do". The complaint has to be made about
@@ -3863,9 +3910,12 @@ class DdlObjectExecutor {
             noticeSkipped((wantMaterialized ? "materialized view \"" : "view \"")
                     + stmt.name() + "\"");
         }
-        Database.ViewDef oldView = executor.database.getView(stmt.name());
+        Database.ViewDef oldView = writtenDropSchema != null
+                ? executor.database.getView(writtenDropSchema, bareDropName)
+                : executor.database.getView(stmt.name());
         String dropViewSchema = (oldView != null && oldView.schemaName() != null)
-                ? oldView.schemaName() : executor.defaultSchema();
+                ? oldView.schemaName()
+                : writtenDropSchema != null ? writtenDropSchema : executor.defaultSchema();
         if (oldView != null) {
             executor.recordUndo(new Session.DropViewUndo(stmt.name(), oldView,
                     executor.database.getTriggersForTable(dropViewSchema,
@@ -3918,7 +3968,7 @@ class DdlObjectExecutor {
         // A view is a relation, and a grant on it names it: both go together.
         executor.database.removePrivilegesOnObject("TABLE",
                 AstExecutor.privilegeKey(dropViewSchema, stmt.name()));
-        executor.database.removeView(stmt.name());
+        executor.database.removeView(dropViewSchema, bareDropName);
     }
 
     private void dropSequence(DropStmt stmt) {

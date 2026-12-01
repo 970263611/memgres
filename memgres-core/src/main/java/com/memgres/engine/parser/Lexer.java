@@ -928,6 +928,19 @@ public class Lexer {
                     pos++;
                 }
                 java.math.BigInteger value = new java.math.BigInteger(digits.toString(), radix);
+                // The digits end where they stop belonging to the base, but the word that
+                // follows still belongs to the literal as far as PostgreSQL's lexer is
+                // concerned. 0x0o is the number 0 with the identifier o glued to it, which
+                // is trailing junk, not a valid non-decimal integer.
+                if (pos < length && (Character.isLetterOrDigit(sql.charAt(pos))
+                        || sql.charAt(pos) == '_')) {
+                    int end = pos;
+                    while (end < length && (Character.isLetterOrDigit(sql.charAt(end))
+                            || sql.charAt(end) == '_')) end++;
+                    String written = sql.substring(start, end);
+                    throw ParseException.saying("trailing junk after numeric literal at or near \""
+                            + written + "\"", new Token(TokenType.ERROR, written, start), "42601");
+                }
                 return new Token(TokenType.INTEGER_LITERAL, value.toString(), start);
             }
         }
@@ -1036,9 +1049,18 @@ public class Lexer {
     private boolean continuesOnNextLine() {
         int mark = pos;
         boolean sawNewline = false;
-        while (pos < length && Character.isWhitespace(sql.charAt(pos))) {
-            if (sql.charAt(pos) == '\n') sawNewline = true;
-            pos++;
+        while (pos < length) {
+            char ch = sql.charAt(pos);
+            if (Character.isWhitespace(ch)) {
+                if (ch == '\n') sawNewline = true;
+                pos++;
+            } else if (ch == '-' && pos + 1 < length && sql.charAt(pos + 1) == '-') {
+                // A line comment between two literals is still whitespace to the scanner:
+                // PostgreSQL joins 'foo' and 'bar' even when a comment sits on the line between.
+                while (pos < length && sql.charAt(pos) != '\n') pos++;
+            } else {
+                break;
+            }
         }
         if (sawNewline && pos < length && sql.charAt(pos) == '\'') {
             pos++;

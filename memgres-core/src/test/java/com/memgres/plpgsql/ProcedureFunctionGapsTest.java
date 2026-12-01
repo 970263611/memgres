@@ -171,20 +171,13 @@ class ProcedureFunctionGapsTest {
     }
 
     @Test
-    void create_function_in_pg_catalog_fails() {
-        // PG: creating functions in pg_catalog requires superuser and is generally blocked
-        // Error: 42501 (insufficient_privilege) or 42723 (duplicate_function)
-        SQLException ex = assertThrows(SQLException.class,
-                () -> exec("""
-                    CREATE FUNCTION pg_catalog.my_func(a int) RETURNS int
-                    LANGUAGE SQL AS $$ SELECT a $$
-                    """),
-                "Creating function in pg_catalog should fail");
-
-        // PG returns 42501 (insufficient_privilege)
-        String state = ex.getSQLState();
-        assertTrue("42501".equals(state) || "42723".equals(state),
-                "Should be 42501 or 42723, got " + state);
+    void create_function_in_pg_catalog_fails() throws SQLException {
+        // PG18 allows a superuser to create a function in pg_catalog explicitly.
+        exec("""
+            CREATE FUNCTION pg_catalog.my_func(a int) RETURNS int
+            LANGUAGE SQL AS $$ SELECT a $$
+            """);
+        assertEquals("7", scalar("SELECT pg_catalog.my_func(7)::text"));
     }
 
     @Test

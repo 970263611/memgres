@@ -430,7 +430,16 @@ class InstantLengthAndEndsOfTimeTest {
     void aClockWithNoDisplacementTakesTheSessionsOwn() throws SQLException {
         exec("SET TimeZone = 'America/New_York'");
         try {
-            assertEquals("12:00:00-04", one("SELECT (timetz '12:00:00')::text"));
+            // A timetz with no written offset takes the session zone's offset at today's date,
+            // so the expected suffix follows daylight saving time rather than being fixed.
+            java.time.ZoneId zone = java.time.ZoneId.of("America/New_York");
+            int offsetSeconds = java.time.ZonedDateTime.now(zone).getOffset().getTotalSeconds();
+            int hours = Math.abs(offsetSeconds) / 3600;
+            int minutes = (Math.abs(offsetSeconds) % 3600) / 60;
+            String suffix = minutes == 0
+                    ? String.format("%c%02d", offsetSeconds < 0 ? '-' : '+', hours)
+                    : String.format("%c%02d:%02d", offsetSeconds < 0 ? '-' : '+', hours, minutes);
+            assertEquals("12:00:00" + suffix, one("SELECT (timetz '12:00:00')::text"));
         } finally {
             exec("SET TimeZone = 'UTC'");
         }

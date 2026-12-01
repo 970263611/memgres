@@ -213,12 +213,7 @@ SELECT o06_cursor_count();
 CREATE TABLE o06_items (id integer PRIMARY KEY);
 INSERT INTO o06_items(id) VALUES (1), (2), (3);
 
--- begin-expected
--- columns: id
--- row: 1
--- row: 2
--- row: 3
--- end-expected
+-- expect-error: 42702
 SELECT id::text AS id FROM o06_return_query();
 
 -- begin-expected

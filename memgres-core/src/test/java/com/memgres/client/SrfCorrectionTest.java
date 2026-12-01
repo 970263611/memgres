@@ -150,9 +150,21 @@ class SrfCorrectionTest {
     /** The server's Position field, or 0 when it sent none. */
     private static int positionOf(SQLException e) {
         String message = e.getMessage();
+        // The JDBC driver renders the ErrorResponse P field in the JVM's locale: "Position: 6"
+        // in English and "位置：6" in Chinese. The position is sent either way; only its label
+        // changes, so read both spellings rather than treating a Chinese locale as "no position".
         int at = message.indexOf("Position: ");
+        int prefix = "Position: ".length();
+        if (at < 0) {
+            at = message.indexOf("位置：");
+            prefix = "位置：".length();
+        }
+        if (at < 0) {
+            at = message.indexOf("位置:");
+            prefix = "位置:".length();
+        }
         if (at < 0) return 0;
-        int end = at + "Position: ".length();
+        int end = at + prefix;
         int stop = end;
         while (stop < message.length() && Character.isDigit(message.charAt(stop))) stop++;
         return Integer.parseInt(message.substring(end, stop));

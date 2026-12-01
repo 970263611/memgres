@@ -1094,6 +1094,11 @@ class FunctionEvaluator {
 
         // Expand VARIADIC args: NamedArgExpr("__variadic__", arrayExpr) → expand array to individual args
         boolean callUsedVariadic = fn.args().stream().anyMatch(a -> a instanceof NamedArgExpr && ((NamedArgExpr) a).name().equals("__variadic__"));
+        // A VARIADIC call whose array is NULL carries no knowable element count. PostgreSQL's
+        // count_nulls() returns false for it, so num_nulls/num_nonnulls answer NULL rather than a
+        // count of the zero elements the array expanded into. Keep the fact across the rewrite of
+        // fn below, where the NULL array is dropped and its elements lost.
+        boolean variadicArrayWasNull = false;
         // PG has no concat_ws(text) signature: a separator alone with no value arguments and no
         // VARIADIC part fails function resolution (42883). A VARIADIC argument satisfies the
         // signature even when the array is empty, so gate on the pre-expansion argument shape.
@@ -1107,6 +1112,7 @@ class FunctionEvaluator {
                     NamedArgExpr na = (NamedArgExpr) arg;
                     // Evaluate the array and expand into individual literal args
                     Object arrVal = executor.evalExpr(na.value(), ctx);
+                    if (arrVal == null) variadicArrayWasNull = true;
                     if (arrVal != null) {
                         List<Object> elements = FromFunctionResolver.toElementList(arrVal);
                         for (Object elem : elements) {
@@ -1865,6 +1871,7 @@ class FunctionEvaluator {
                 return min;
             }
             case "num_nulls": {
+                if (variadicArrayWasNull) return null;
                 int count = 0;
                 for (Expression arg : fn.args()) {
                     if (executor.evalExpr(arg, ctx) == null) count++;
@@ -1872,6 +1879,7 @@ class FunctionEvaluator {
                 return count;
             }
             case "num_nonnulls": {
+                if (variadicArrayWasNull) return null;
                 int count = 0;
                 for (Expression arg : fn.args()) {
                     if (executor.evalExpr(arg, ctx) != null) count++;

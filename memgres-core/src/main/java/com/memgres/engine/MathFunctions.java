@@ -259,7 +259,7 @@ class MathFunctions {
                 if (sp != null) return Double.valueOf(Math.exp(sp.doubleValue()));
                 if (isNumeric(arg)) return NumericMath.exp((BigDecimal) arg);
                 double dv = executor.toDouble(arg);
-                return Double.valueOf(NumericLimits.checkExp(Math.exp(dv), dv));
+                return Double.valueOf(NumericLimits.checkExp(NumericMath.expToDouble(dv), dv));
             }
             case "sign": {
                 Object arg = executor.evalExpr(fn.args().get(0), ctx);

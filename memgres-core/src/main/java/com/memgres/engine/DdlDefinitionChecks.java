@@ -535,6 +535,23 @@ public final class DdlDefinitionChecks {
     }
 
     /**
+     * A pseudo-type names no storable values, so a column cannot be declared with one.
+     * PostgreSQL refuses the definition right where the column is read, naming both the column
+     * and the type, with 42P16 (invalid_table_definition) rather than saying the type is absent.
+     */
+    public static void rejectPseudoType(String columnName, String written) {
+        if (written == null) return;
+        String bare = baseTypeName(written);
+        String lower = bare.toLowerCase(java.util.Locale.ROOT);
+        if (lower.equals("unknown") || lower.equals("record") || lower.equals("any")
+                || lower.equals("anyelement") || lower.equals("trigger")
+                || lower.equals("void") || lower.equals("cstring")) {
+            throw new MemgresException("column \"" + columnName + "\" has pseudo-type "
+                    + bare, "42P16");
+        }
+    }
+
+    /**
      * A system column's value is settled by the write itself, so a CHECK cannot be evaluated
      * against one: PostgreSQL refuses the constraint rather than storing one that would read a
      * column the row does not carry yet.
