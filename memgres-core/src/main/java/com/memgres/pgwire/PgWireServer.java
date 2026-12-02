@@ -24,6 +24,8 @@ public class PgWireServer {
     private final CancelRegistry cancelRegistry = new CancelRegistry();
     /** The cleartext password a startup must answer with; matches Memgres.getPassword(). */
     private final String expectedPassword;
+    private final boolean allowUsernameAsPassword;
+    private final boolean allowEmptyPassword;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     private Channel serverChannel;
@@ -33,8 +35,15 @@ public class PgWireServer {
     }
 
     public PgWireServer(DatabaseRegistry registry, String expectedPassword) {
+        this(registry, expectedPassword, true, false);
+    }
+
+    public PgWireServer(DatabaseRegistry registry, String expectedPassword,
+                        boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
         this.registry = registry;
         this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
+        this.allowUsernameAsPassword = allowUsernameAsPassword;
+        this.allowEmptyPassword = allowEmptyPassword;
     }
 
     /** The password this server accepts on the wire, for the handler to check at startup. */
@@ -53,7 +62,8 @@ public class PgWireServer {
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(
                                     new PgWireDecoder(cancelRegistry),
-                                    new PgWireHandler(registry, cancelRegistry, expectedPassword)
+                                    new PgWireHandler(registry, cancelRegistry, expectedPassword,
+                                            allowUsernameAsPassword, allowEmptyPassword)
                             );
                         }
                     })

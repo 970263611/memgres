@@ -32,9 +32,18 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
 
     /** The password every startup must answer with; the engine ships with "memgres". */
     private final String expectedPassword;
+    /**
+     * 是否允许"用户名即密码"的测试约定。默认 true 以保持内嵌测试客户端兼容；
+     * 生产部署应显式关闭，避免任意用户用自己的名字就能登录。
+     */
+    private final boolean allowUsernameAsPassword;
+    /** 是否接受空密码。默认拒绝。 */
+    private final boolean allowEmptyPassword;
     private PgWireCopyHandler copyHandler;
     private PgWireDescribeHelper describeHelper;
     private boolean connectionRegistered;
+    /** 认证通过后才补建的目标库（autoCreateDatabases 打开时）。 */
+    private String pendingDatabaseCreate;
     private int backendPid;
     private byte[] backendSecretKey = new byte[0];
     /** The minor protocol version the client and this server settled on; 2 asks for more of us. */
@@ -129,9 +138,17 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     }
 
     public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String expectedPassword) {
+        // 默认保留测试约定：用户名即密码可用，空密码拒绝。
+        this(registry, cancelRegistry, expectedPassword, true, false);
+    }
+
+    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String expectedPassword,
+                         boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
         this.registry = registry;
         this.cancelRegistry = cancelRegistry;
         this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
+        this.allowUsernameAsPassword = allowUsernameAsPassword;
+        this.allowEmptyPassword = allowEmptyPassword;
         // database/session/copyHandler/describeHelper are initialized in handleStartup
         // when we know which database the client wants to connect to.
         // For safety, set defaults to the default database (handles edge cases).
@@ -367,8 +384,9 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 Database resolved = registry.getDatabase(requestedDb);
                 if (resolved == null) {
                     if (registry.isAutoCreateDatabases()) {
-                        registry.createDatabase(requestedDb);
-                        resolved = registry.getDatabase(requestedDb);
+                        // 建库推迟到认证通过：未认证客户端不得借 STARTUP 扩充目录。
+                        pendingDatabaseCreate = requestedDb;
+                        resolved = registry.getDefaultDatabase();
                     } else {
                         sendErrorSimple(ctx, "3D000", "database \"" + requestedDb + "\" does not exist");
                         ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
@@ -380,9 +398,10 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                     this.session.close();
                 }
                 this.database = resolved;
-                this.databaseName = requestedDb;
+                this.databaseName = resolved == registry.getDefaultDatabase()
+                        ? registry.getDefaultDatabaseName() : requestedDb;
                 this.session = new Session(database);
-                this.session.setDatabaseName(requestedDb);
+                this.session.setDatabaseName(this.databaseName);
                 this.session.setDatabaseRegistry(registry);
                 this.copyHandler = new PgWireCopyHandler(session, this);
                 this.describeHelper = new PgWireDescribeHelper(session, database);
@@ -397,9 +416,7 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 // user, current_setting('role') named a role nobody had set, and RESET ROLE had
                 // nothing to go back to.
                 session.setConnectingUser(connectingUser);
-                if (!database.hasRole(connectingUser)) {
-                    database.createRole(connectingUser, new java.util.HashMap<>());
-                }
+                // 建角色同样推迟到认证通过（见 handlePassword）。
             }
             String appName = params.get("application_name");
             if (appName != null) {
@@ -442,20 +459,78 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         // MessageDigest.isEqual keeps the comparison constant-time so a mismatch leaks neither
         // the length nor the position of the expected value.
         String supplied = msg.getQuery(); // PASSWORD carries its payload in the query field
-        byte[] suppliedBytes = supplied == null ? new byte[0]
+        boolean suppliedEmpty = supplied == null || supplied.isEmpty();
+        // 空密码默认拒绝：否则把 null 转成空串后，配置口令恰为空的部署会被任意客户端直接连入。
+        if (suppliedEmpty && !allowEmptyPassword) {
+            sendFatal(ctx, "28P01", "password authentication failed: empty password is not allowed");
+            closeAfterFlush(ctx);
+            return;
+        }
+        byte[] suppliedBytes = suppliedEmpty ? new byte[0]
                 : supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] expectedBytes = expectedPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String connectingUser = session != null ? session.getConnectingUser() : null;
         boolean namedUser = connectingUser != null && !connectingUser.isEmpty();
         byte[] userBytes = namedUser ? connectingUser.getBytes(java.nio.charset.StandardCharsets.UTF_8)
                 : new byte[0];
+        // 用户名即密码仅在显式允许时生效，避免任意用户用自己的名字登录。
         boolean accepted = java.security.MessageDigest.isEqual(suppliedBytes, expectedBytes)
-                || (namedUser && java.security.MessageDigest.isEqual(suppliedBytes, userBytes));
+                || (allowUsernameAsPassword && namedUser
+                        && java.security.MessageDigest.isEqual(suppliedBytes, userBytes));
         if (!accepted) {
             sendFatal(ctx, "28P01", "password authentication failed for user \""
                     + (namedUser ? connectingUser : "unknown") + "\"");
             closeAfterFlush(ctx);
             return;
+        }
+        // 认证已通过：此时才把 STARTUP 阶段推迟的目录扩充做完——建库、建角色。一个连进来
+        // 却答不出口令的客户端在上面那一步就被送走了，碰不到这些目录。
+        if (pendingDatabaseCreate != null) {
+            String toCreate = pendingDatabaseCreate;
+            pendingDatabaseCreate = null;
+            registry.createDatabase(toCreate);
+            Database created = registry.getDatabase(toCreate);
+            if (created != null) {
+                if (connectionRegistered) {
+                    database.unregisterConnection();
+                    connectionRegistered = false;
+                }
+                // 占位会话上积累的身份与设置，换库时一并带过去：连接角色、会话授权与
+                // application_name 都是 STARTUP 参数给的，不能因为库是认证后才建的而丢。
+                Session placeholder = this.session;
+                if (placeholder != null) placeholder.close();
+                this.database = created;
+                this.databaseName = toCreate;
+                this.session = new Session(database);
+                this.session.setDatabaseName(toCreate);
+                this.session.setDatabaseRegistry(registry);
+                if (placeholder != null) {
+                    String prevUser = placeholder.getConnectingUser();
+                    if (prevUser != null && !prevUser.isEmpty()) {
+                        this.session.setConnectingUser(prevUser);
+                        this.session.getGucSettings().set("session_authorization", prevUser);
+                        this.session.getGucSettings().setBootDefault("session_authorization", prevUser);
+                    }
+                    String prevApp = placeholder.getApplicationName();
+                    if (prevApp != null && !prevApp.isEmpty()) {
+                        this.session.setApplicationName(prevApp);
+                        this.session.getGucSettings().set("application_name", prevApp);
+                    }
+                }
+                this.copyHandler = new PgWireCopyHandler(session, this);
+                this.describeHelper = new PgWireDescribeHelper(session, database);
+                if (!database.registerConnection()) {
+                    sendErrorSimple(ctx, "53300", "sorry, too many clients already");
+                    ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
+                    return;
+                }
+                connectionRegistered = true;
+            }
+        }
+        // 角色按切库之后的目录判定：角色属于数据库，STARTUP 阶段只见过占位库。
+        String userToCreate = session != null ? session.getConnectingUser() : null;
+        if (userToCreate != null && !userToCreate.isEmpty() && !database.hasRole(userToCreate)) {
+            database.createRole(userToCreate, new java.util.HashMap<>());
         }
         // The connection slot is taken at STARTUP, not here: a client that never answers the
         // password challenge must still count towards maxConnections, or it can open unlimited
@@ -477,7 +552,10 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 session.getGucSettings() != null && session.getGucSettings().get("application_name") != null
                         ? session.getGucSettings().get("application_name") : "");
         sendParameterStatus(ctx, "IntervalStyle", "postgres");
-        sendParameterStatus(ctx, "is_superuser", "on");
+        // is_superuser follows the connecting role's SUPERUSER attribute, the way PostgreSQL
+        // sends it. A role the catalog does not know (the embedded bootstrap setup) keeps "on"
+        // so the default in-process clients stay superusers.
+        sendParameterStatus(ctx, "is_superuser", connectingRoleIsSuper() ? "on" : "off");
         seedReportedParameters();
 
         backendPid = cancelRegistry.nextPid();
@@ -500,6 +578,24 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         // reach it then, not only when it next issues a statement.
         installNotificationSink(ctx);
         sendReadyForQuery(ctx, session);
+    }
+
+    /**
+     * Whether the connecting role carries the SUPERUSER attribute. Unknown roles (no catalog
+     * entry, e.g. a role created implicitly for an embedded test instance) count as super,
+     * matching what the parameter used to report unconditionally.
+     */
+    private boolean connectingRoleIsSuper() {
+        String user = session != null ? session.getConnectingUser() : null;
+        if (user == null || user.isEmpty()) return true;
+        Map<String, String> attrs = database.getRoles().get(user);
+        if (attrs == null) {
+            for (Map.Entry<String, Map<String, String>> e : database.getRoles().entrySet()) {
+                if (e.getKey().equalsIgnoreCase(user)) { attrs = e.getValue(); break; }
+            }
+        }
+        if (attrs == null) return true;
+        return "true".equalsIgnoreCase(attrs.getOrDefault("SUPERUSER", "false"));
     }
 
     /**
@@ -671,6 +767,13 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             LOG.debug("[PROTO] Parse-time analysis skipped: {}", e.toString());
         }
 
+        // 限制协议级预编译语句数量，防止客户端不断 Parse 不同名字撑爆内存。
+        // 同名重复 Parse 时先删后加，刷新其最久未使用位置。
+        preparedStatements.remove(stmtName);
+        if (preparedStatements.size() >= Session.MAX_PREPARED_STATEMENTS) {
+            String oldest = preparedStatements.keySet().iterator().next();
+            preparedStatements.remove(oldest);
+        }
         preparedStatements.put(stmtName, new PreparedStmt(sql, paramOids));
         if (stmtName != null && !stmtName.isEmpty()) {
             stmtDescribed.remove(stmtName);

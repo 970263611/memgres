@@ -3278,15 +3278,17 @@ class InheritedDeclarationsAndIndexesTest {
         exec("CREATE INDEX zzx2_tz_3 ON zzx2_tz ((ts AT TIME ZONE b))");
         exec("CREATE INDEX zzx2_tz_4 ON zzx2_tz ((ts AT TIME ZONE iv))");
 
-        // A zone written as a bare string resolves to the call over text; a column keeps its type.
+        // A zone written as a bare string resolves to the call over text; a column keeps its
+        // type. An AT TIME ZONE key carries three paren layers, the way PostgreSQL 18's own
+        // pg_get_indexdef prints it (operator nesting adds one to the two the spelling has).
         assertEquals("zzx2_tz_1=CREATE INDEX zzx2_tz_1 ON public.zzx2_tz"
-                        + " USING btree ((ts AT TIME ZONE 'UTC'::text))"
+                        + " USING btree (((ts AT TIME ZONE 'UTC'::text)))"
                         + ";zzx2_tz_2=CREATE INDEX zzx2_tz_2 ON public.zzx2_tz"
-                        + " USING btree ((tz AT TIME ZONE 'UTC'::text))"
+                        + " USING btree (((tz AT TIME ZONE 'UTC'::text)))"
                         + ";zzx2_tz_3=CREATE INDEX zzx2_tz_3 ON public.zzx2_tz"
-                        + " USING btree ((ts AT TIME ZONE b))"
+                        + " USING btree (((ts AT TIME ZONE b)))"
                         + ";zzx2_tz_4=CREATE INDEX zzx2_tz_4 ON public.zzx2_tz"
-                        + " USING btree ((ts AT TIME ZONE iv))",
+                        + " USING btree (((ts AT TIME ZONE iv)))",
                 indexDefsOf("zzx2_tz"));
         exec("DROP TABLE zzx2_tz");
 

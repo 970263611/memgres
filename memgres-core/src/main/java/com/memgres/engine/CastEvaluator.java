@@ -1533,8 +1533,10 @@ class CastEvaluator {
                 if (val instanceof RegclassValue) return val;
                 if (val instanceof Number) {
                     Number numVal = (Number) val;
-                    // Resolve OID to name by scanning the oidMap
                     int targetOid = numVal.intValue();
+                    // OID 0 是 InvalidOid，PostgreSQL 一律显示 "-"，域约束的 conrelid 就是它。
+                    if (targetOid == 0) return new RegclassValue(0, "-");
+                    // Resolve OID to name by scanning the oidMap
                     for (Map.Entry<String, Integer> entry : executor.systemCatalog.getOidMap().entrySet()) {
                         if (entry.getValue() == targetOid && entry.getKey().startsWith("rel:")) {
                             String fullKey = entry.getKey().substring(4); // strip "rel:"
@@ -1553,6 +1555,7 @@ class CastEvaluator {
                 // An all-digit string is an OID written out, which PG takes verbatim without
                 // looking anything up -- that is how a catalog dump round-trips a regclass
                 if (relName.matches("\\d+")) {
+                    if (relName.equals("0")) return new RegclassValue(0, "-");
                     try {
                         return new RegclassValue(Integer.parseInt(relName), relName);
                     } catch (NumberFormatException ignored) {
@@ -2100,8 +2103,13 @@ class CastEvaluator {
      * Input can be "schema.table" or just "table".
      */
     private String formatRegclassDisplay(String qualifiedName) {
-        // An all-digit regclass is an OID rather than an identifier, and prints bare
-        if (qualifiedName.matches("\\d+")) return qualifiedName;
+        // OID 0（InvalidOid）打印为不带引号的 "-"：regclass 转文本时同样要走这条，
+        // 否则 pg_constraint 的域约束行会在输出里变成带引号的 "-"。
+        if ("-".equals(qualifiedName)) return qualifiedName;
+        // An all-digit regclass is an OID rather than an identifier, and prints bare --
+        // except OID zero, which PostgreSQL prints as "-" (InvalidOid), the way pg_constraint
+        // 的域约束行 conrelid=0 在 pg_constraint 列表里显示的那样。
+        if (qualifiedName.matches("\\d+")) return qualifiedName.equals("0") ? "-" : qualifiedName;
         if (!qualifiedName.contains(".")) return quoteIdentIfNeeded(qualifiedName);
         int dotIdx = qualifiedName.indexOf('.');
         String schema = qualifiedName.substring(0, dotIdx);

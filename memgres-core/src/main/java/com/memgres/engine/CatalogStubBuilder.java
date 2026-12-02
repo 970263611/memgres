@@ -1,6 +1,7 @@
 package com.memgres.engine;
 
 import com.memgres.engine.util.Cols;
+import com.memgres.engine.CatalogMetadataFunctions;
 
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -171,7 +172,7 @@ class CatalogStubBuilder {
         return table;
     }
 
-    Table buildPgIndexes() {
+    Table buildPgIndexes(Session session) {
         List<Column> cols = Cols.listOf(
                 colNN("schemaname", DataType.NAME),
                 colNN("tablename", DataType.NAME),
@@ -206,8 +207,11 @@ class CatalogStubBuilder {
                             indexCols, database.getIndexColumnOptions(indexKey)),
                     database.getIndexIncludeColumns(indexKey),
                     database.isIndexNullsNotDistinct(indexKey),
-                    CatalogHelper.deparseIndexPredicate(database, storedTableQualified,
-                            database.getIndexWhereClause(indexKey)));
+                    // pg_indexes.indexdef 在 PostgreSQL 里就是 pg_get_indexdef 的输出，
+                    // 谓词里的类型 cast 与函数名同样按查询会话的 search_path 可见性拼写。
+                    CatalogMetadataFunctions.qualifyExprForPath(database, session,
+                            CatalogHelper.deparseIndexPredicate(database, storedTableQualified,
+                                    database.getIndexWhereClause(indexKey))));
             table.insertRow(new Object[]{schemaName, tableName, indexName, null, indexDef});
             addedIndexes.add(Database.idxKey(schemaName, indexName).toLowerCase(java.util.Locale.ROOT));
         }

@@ -864,6 +864,25 @@ class CatalogConstraintBuilder {
                 && c.getDefaultValue().contains("__identity__");
     }
 
+    /**
+     * 这一列的 pg_attrdef 行是否真的引用了这条序列。pg_dump 只认「默认值 → 序列」这条边，
+     * 边写错了它就会把一个不是 serial 的默认值当成 serial 拆出来，所以这里按两件事判断：
+     * 默认值文本里写着这条序列的名字，或者列本身就是 SERIAL 家族（默认值按约定指向
+     * {@code 表_列_seq}）。
+     */
+    private static boolean defaultReferencesSequence(Column c, Table t, Sequence seq) {
+        if (c == null) return false;
+        if (isIdentityColumn(c)) return false;
+        String dv = c.getDefaultValue();
+        if (dv != null && seq.getName() != null
+                && dv.toLowerCase(java.util.Locale.ROOT)
+                        .contains(seq.getName().toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        DataType dt = c.getType();
+        return dt == DataType.SERIAL || dt == DataType.BIGSERIAL || dt == DataType.SMALLSERIAL;
+    }
+
     Table buildPgDepend() {
         List<Column> cols = Cols.listOf(
                 colNN("classid", DataType.OID),
@@ -907,6 +926,17 @@ class CatalogConstraintBuilder {
                     String deptype = isIdentityColumn(ownerCol) ? "i" : "a";
                     table.insertRow(new Object[]{pgClassOid, seqOid, 0, pgClassOid, ownerTblOid,
                             colIdx, deptype});
+                    // 列默认值（pg_attrdef 行）对序列的依赖：pg_dump 认 serial 靠的就是
+                    // classid=pg_attrdef → refobjid=序列 这条边。缺了它，pg_dump 把默认值
+                    // 内联进 CREATE TABLE 且把 CREATE SEQUENCE 排到建表之后，还原进真实
+                    // PostgreSQL 时默认值引用的序列还不存在，整库还原失败。
+                    // 身份列没有 pg_attrdef 行（见 buildPgAttrdef），不必记。
+                    if (!isIdentityColumn(ownerCol) && defaultReferencesSequence(ownerCol, ownerTbl, seq)) {
+                        int attrdefOid = oids.oid("attrdef:" + ownerTbl.getName() + "." + ownerCol.getName());
+                        int pgAttrdefClassOid = oids.oid("rel:pg_catalog.pg_attrdef");
+                        table.insertRow(new Object[]{pgAttrdefClassOid, attrdefOid, 0,
+                                pgClassOid, seqOid, 0, "a"});
+                    }
                 }
                 break;
             }
@@ -1113,6 +1143,21 @@ class CatalogConstraintBuilder {
 
         // Extension descriptions
         table.insertRow(new Object[]{oids.oid("ext:plpgsql"), pgExtensionClassOid, 0, "PL/pgSQL procedural language", 1});
+
+        // Namespace descriptions: the comments initdb writes when it builds the database. A
+        // session that commented the same schema by hand takes precedence, so its row here is
+        // skipped rather than printed twice.
+        int pgNamespaceClassOidNs = oids.oid("rel:pg_catalog.pg_namespace");
+        String[][] builtinNsComments = {
+                {"pg_catalog", "system catalog schema"},
+                {"pg_toast", "reserved schema for TOAST tables"},
+                {"public", "standard public schema"},
+        };
+        for (String[] nc : builtinNsComments) {
+            if (database.getComments().containsKey("schema:" + nc[0])) continue;
+            // 内置命名空间（pg_catalog/pg_toast）不在 database.getSchemas() 里，但 OID 一定已发。
+            table.insertRow(new Object[]{oids.oid("ns:" + nc[0]), pgNamespaceClassOidNs, 0, nc[1], 1});
+        }
 
         // Proc descriptions for handler functions
         int pgProcClassOid = oids.oid("rel:pg_catalog.pg_proc");

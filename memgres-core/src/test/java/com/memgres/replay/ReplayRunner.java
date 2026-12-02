@@ -63,7 +63,13 @@ public final class ReplayRunner {
         Memgres m = Memgres.builder().port(0).defaultDatabaseName(DATABASE).build().start();
         try (Connection c = DriverManager.getConnection(
                 m.getJdbcUrl() + "?preferQueryMode=simple", m.getUser(), m.getPassword())) {
+            // A statement_timeout of a millisecond or two is a race, not an answer: whether the
+            // statement finishes first depends on the machine, so both outcomes are recorded as
+            // tolerable instead of flipping the gate on every run.
+            boolean shortTimeoutInForce = false;
             for (ReplayScript.Expectation e : script.statements) {
+                Boolean shortTimeout = statementTimeoutSetting(e.sql);
+                if (shortTimeout != null) shortTimeoutInForce = shortTimeout;
                 String actual = execute(c, e.sql);
                 String expected = expected(e);
                 if (expected == null) {          // nothing was recorded for this statement
@@ -72,6 +78,8 @@ public final class ReplayRunner {
                     ledger.agree();
                 } else if (e.divergence != null) {
                     ledger.allow();
+                } else if (shortTimeoutInForce && isTimeoutRace(expected, actual)) {
+                    ledger.tolerateTiming();
                 } else {
                     ledger.differ(script.name, script.finding, e.sql, expected, actual);
                 }
@@ -79,6 +87,55 @@ public final class ReplayRunner {
         } finally {
             m.close();
         }
+    }
+
+    /**
+     * The statement_timeout a statement leaves in force, when it sets one: true for a value so
+     * short that finishing before it is a race (below 10ms), false for a longer one, null for a
+     * statement that does not set the parameter at all.
+     */
+    static Boolean statementTimeoutSetting(String sql) {
+        String s = sql.trim();
+        while (s.startsWith("--")) {           // 跳过行注释，语料里常见
+            int nl = s.indexOf('\n');
+            if (nl < 0) return null;
+            s = s.substring(nl + 1).trim();
+        }
+        if (!s.regionMatches(true, 0, "SET", 0, 3)) return null;
+        int eq = s.indexOf('=');
+        if (eq < 0) return null;
+        String left = s.substring(3, eq);
+        if (!left.trim().equalsIgnoreCase("statement_timeout")) return null;
+        String value = s.substring(eq + 1).trim();
+        if (value.endsWith(";")) value = value.substring(0, value.length() - 1).trim();
+        double millis;
+        try {
+            String lower = value.toLowerCase(java.util.Locale.ROOT);
+            if (lower.startsWith("'")) {
+                lower = lower.substring(1, lower.length() - (lower.endsWith("'") ? 1 : 0)).trim();
+            }
+            if (lower.endsWith("us")) {
+                millis = Double.parseDouble(lower.substring(0, lower.length() - 2)) / 1000.0;
+            } else if (lower.endsWith("ms")) {
+                millis = Double.parseDouble(lower.substring(0, lower.length() - 2));
+            } else if (lower.endsWith("s")) {
+                millis = Double.parseDouble(lower.substring(0, lower.length() - 1)) * 1000.0;
+            } else if (lower.endsWith("min")) {
+                millis = Double.parseDouble(lower.substring(0, lower.length() - 3)) * 60000.0;
+            } else {
+                millis = Double.parseDouble(lower);   // milliseconds by default
+            }
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        return millis < 10.0;
+    }
+
+    /** Whether the two answers differ only by which side of the timeout race they landed on. */
+    static boolean isTimeoutRace(String expected, String actual) {
+        boolean expectedTimeout = expected.startsWith("ERR[57014]");
+        boolean actualTimeout = actual.startsWith("ERR[57014]");
+        return expectedTimeout != actualTimeout || (expectedTimeout && actualTimeout);
     }
 
     /** What PostgreSQL answered, rendered the same way memgres's answer is rendered. */

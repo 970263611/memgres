@@ -24,11 +24,13 @@ public final class ReplayLedger {
     public final List<Entry> open = new ArrayList<>();
     public int agreed;
     public int allowed;
+    public int timingSensitive;
     public int unrunnable;
     public int scripts;
 
     void agree() { agreed++; }
     void allow() { allowed++; }
+    void tolerateTiming() { timingSensitive++; }
 
     void differ(String script, String finding, String sql, String expected, String actual) {
         open.add(new Entry(script, finding, sql, expected, actual));
@@ -49,6 +51,7 @@ public final class ReplayLedger {
         b.append("| agreeing | ").append(agreed).append(" |\n");
         b.append("| open | ").append(open.size()).append(" |\n");
         b.append("| written divergences | ").append(allowed).append(" |\n");
+        b.append("| timing-sensitive (short statement_timeout) | ").append(timingSensitive).append(" |\n");
         b.append("| scripts the report wrote abbreviated | ").append(unrunnable).append(" |\n\n");
 
         Map<String, List<Entry>> byScript = new LinkedHashMap<>();

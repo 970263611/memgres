@@ -371,6 +371,14 @@ class CatalogSecurityBuilder {
         return 0;
     }
 
+    /** The role PostgreSQL pins to this number, or null when it is not one of the shipped ones. */
+    public static String predefinedRoleNameOf(int oid) {
+        for (String[] r : PREDEFINED_SYSTEM_ROLES) {
+            if (Integer.parseInt(r[1]) == oid) return r[0];
+        }
+        return null;
+    }
+
     private static final String[][] PREDEFINED_SYSTEM_ROLES = {
         {"pg_monitor", "3373"},
         {"pg_read_all_settings", "3374"},

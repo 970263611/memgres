@@ -258,7 +258,9 @@ class WireMessageFramingTest {
         byte[][] withinLimit = new byte[][]{
                 frameWithLength('D', new byte[]{'P', 0}, 10000),
                 frameWithLength('Q', cstring("SELECT 1"), 16 * 1024 * 1024 - 1),
-                frameWithLength('d', new byte[0], 0x3FFFFFFE),
+                // The COPY ceiling the decoder accepts: 16MB, large enough that no real
+                // driver's chunk sits under it, small enough to bound the buffer.
+                frameWithLength('d', new byte[0], 16 * 1024 * 1024),
                 frameWithLength('B', new byte[0], 10001),
         };
         for (byte[] message : withinLimit) {

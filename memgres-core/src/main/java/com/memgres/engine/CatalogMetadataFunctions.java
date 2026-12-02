@@ -346,9 +346,14 @@ class CatalogMetadataFunctions {
                     // takes the wrapping off.
                     String stored = expr.toString();
                     if (stored.startsWith("{OPEXPR ") && stored.endsWith("}")) {
-                        return stored.substring("{OPEXPR ".length(), stored.length() - 1);
+                        stored = stored.substring("{OPEXPR ".length(), stored.length() - 1);
                     }
-                    return stored;
+                    // PostgreSQL deparses a stored expression the way the caller's search_path
+                    // would have written it: with the path empty, pg_dump's session, every
+                    // user-defined type and every regclass constant prints qualified, so the
+                    // dump text restores into a server whose path is empty too. Requalify the
+                    // stored text against the strict path here.
+                    return qualifyExprForPath(executor.database, executor.session, stored);
                 }
                 return null;
             }
@@ -969,8 +974,11 @@ class CatalogMetadataFunctions {
         if (tableName == null) return "";
         String idxMethod = executor.database.getIndexMethod(indexKey);
         if (idxMethod == null || idxMethod.isEmpty()) idxMethod = "btree";
-        String whereClause = CatalogHelper.deparseIndexPredicate(executor.database, tableName,
-                executor.database.getIndexWhereClause(indexKey));
+        String whereClause = qualifyExprForPath(executor.database, executor.session,
+                CatalogHelper.deparseIndexPredicate(executor.database,
+                        tableName, executor.database.getIndexWhereClause(indexKey)));
+        // 谓词与 pg_get_expr 是同一种表达式语言：自定义类型的 cast 与函数名按当前
+        // search_path 的可见性决定是否带 schema 前缀，和 pg_get_expr 一起规范化。
         List<String> normalizedCols = CatalogHelper.deparseIndexColumns(executor.database, tableName, cols);
         List<String> columnOptions = CatalogHelper.deparseIndexOptions(executor.database, tableName,
                 idxMethod, cols, executor.database.getIndexColumnOptions(indexKey));
@@ -978,12 +986,39 @@ class CatalogMetadataFunctions {
         boolean nullsNotDistinct = executor.database.isIndexNullsNotDistinct(indexKey)
                 || constraintNullsNotDistinct;
         // The pretty form drops the schema from the table name when the search path reaches it,
+        // and it also drops the outermost parentheses the plain form keeps around a predicate,
         // which is the only difference between the two spellings PostgreSQL prints.
+        if (pretty && whereClause != null) whereClause = stripBalancedOuterParens(whereClause);
         return CatalogStubBuilder.buildIndexDef(indexName,
                 CatalogHelper.indexRelationRef(executor.database, tableName,
                         pretty ? unqualifiedWhenOnPath(tableName) : tableName), unique, idxMethod,
                 normalizedCols, columnOptions, includeColumns, nullsNotDistinct, whereClause,
                 executor.database.getIndexReloptions(indexKey));
+    }
+
+    /**
+     * The pretty printer of pg_get_indexdef omits parentheses the plain form keeps when they
+     * wrap the whole predicate, so {@code WHERE (x <> 'a'::t)} reads {@code WHERE x <> 'a'::t}.
+     * Only a pair that opens at the first character and closes at the last — with the braces
+     * balanced across the whole span — is the wrapper being asked about; {@code (a) + (b)}
+     * keeps its braces because each pair closes before the text ends.
+     */
+    private static String stripBalancedOuterParens(String text) {
+        if (text.length() < 2 || text.charAt(0) != '(' || text.charAt(text.length() - 1) != ')') {
+            return text;
+        }
+        int depth = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '(') depth++;
+            else if (ch == ')') {
+                depth--;
+                // A close that reaches depth 0 before the final character means the opening
+                // brace is not the wrapper for the whole text.
+                if (depth == 0 && i < text.length() - 1) return text;
+            }
+        }
+        return depth == 0 ? text.substring(1, text.length() - 1) : text;
     }
 
     /**
@@ -1065,13 +1100,40 @@ class CatalogMetadataFunctions {
 
     /**
      * A routine's name as a definition writes it: qualified when it was recorded qualified and
-     * its schema is not one the search path already reaches.
+     * its schema is not one the search path already reaches. Recorded bare (CREATE TRIGGER 里
+     * 常见写法），按库内唯一函数名解析出 schema——空 search_path 的会话（pg_dump）拿到
+     * 裸名会还原失败，这里必须补上限定。
      */
     private String qualifiedFunctionName(String recorded) {
         if (recorded == null) return null;
         int dot = recorded.lastIndexOf('.');
-        if (dot < 0) return recorded;
-        return qualifiedIfNeeded(recorded.substring(0, dot), recorded.substring(dot + 1));
+        if (dot >= 0) {
+            return qualifiedIfNeeded(recorded.substring(0, dot), recorded.substring(dot + 1));
+        }
+        // 裸名：按库里同名函数（各重载取其 schema）解析，唯一 schema 才改写。
+        java.util.Set<String> schemas = new java.util.LinkedHashSet<>();
+        for (PgFunction f : executor.database.getFunctions().values()) {
+            if (recorded.equalsIgnoreCase(f.getName()) && f.getSchemaName() != null) {
+                schemas.add(f.getSchemaName());
+            }
+        }
+        if (schemas.size() == 1) {
+            return qualifiedIfNeededStrict(schemas.iterator().next(), recorded);
+        }
+        return recorded;
+    }
+
+    /** 与 {@link #qualifiedIfNeeded} 相同，但用严格路径（display 语义，不假定 public 可达）。 */
+    private String qualifiedIfNeededStrict(String schema, String name) {
+        if (schema == null || schema.isEmpty()) return name;
+        if (executor.session != null) {
+            for (String onPath : executor.session.getRawSearchPath()) {
+                if (schema.equalsIgnoreCase(onPath)) return name;
+            }
+        } else if ("public".equalsIgnoreCase(schema)) {
+            return name;
+        }
+        return schema + "." + name;
     }
 
     /**
@@ -1345,11 +1407,13 @@ class CatalogMetadataFunctions {
                 // behind by a rewrite was written on one line, and no amount of reformatting it
                 // afterwards reaches inside a sub-select, a CASE or a WITH clause.
                 // Nothing the body names would be found by its bare name from a schema off the
-                // search path, so from there the relations are written qualified.
+                // search path, so from there the relations are written qualified. 视图体里
+                // 调用的自定义函数同理：空 search_path（pg_dump 会话）下裸名还原失败，统一
+                // 按严格路径把函数调用重新限定。
                 String qualifyingSchema = relationsAreVisible(view) ? null : view.schemaName();
-                return ViewDeparser.viewDef(view.query(), minimizeParens, wrapColumn,
-                        ViewDeparser.columnTypesOf(executor.database, view), qualifyingSchema)
-                        + ";";
+                String text = ViewDeparser.viewDef(view.query(), minimizeParens, wrapColumn,
+                        ViewDeparser.columnTypesOf(executor.database, view), qualifyingSchema);
+                return qualifyExprForPath(executor.database, executor.session, text) + ";";
             }
         }
         // An OID that names no view, or names a relation that is not one, has no definition:
@@ -2920,10 +2984,258 @@ class CatalogMetadataFunctions {
      * printed a definition that, pasted back in, would build the constraint against a different
      * table or fail outright.
      */
+    /**
+     * 把已存储的表达式文本按当前会话的严格 search_path 重新限定：
+     * <ul>
+     *   <li>自定义类型（enum/domain/composite/range）的 {@code ::cast}：路径够不到其 schema 时
+     *       加 {@code schema.} 限定；内置类型不受影响。</li>
+     *   <li>{@code 'name'::regclass} 字面量：解析到具体序列/关系后，schema 不在路径上时限定。</li>
+     * </ul>
+     * 单引号字符串字面量内部不做改写（除了紧随 {@code ::regclass} 的那个，它本来就是对象名）。
+     * pg_dump 的会话 search_path 为空，靠这一步保证导出的默认值能被空路径的服务端解析。
+     */
+    /**
+     * 表达式文本按当前 search_path 的可见性规范化：自定义类型 cast 与自定义函数调用名
+     * 在路径可达时写裸名、不可达时带 schema 前缀。pg_get_expr、pg_get_indexdef 的谓词与
+     * pg_indexes 视图共用这一条规则，所以静态化供 CatalogStubBuilder 复用。
+     * session 为 null 时保留 legacy 的 public fallback 路径（与解析层一致）。
+     */
+    static String qualifyExprForPath(Database database, Session session, String text) {
+        if (text == null || session == null) return text;
+        List<String> path = session.getRawSearchPath();
+        List<String> lowerPath = new ArrayList<>();
+        for (String p : path) lowerPath.add(p.toLowerCase(java.util.Locale.ROOT));
+
+        StringBuilder out = new StringBuilder(text.length() + 32);
+        int i = 0;
+        int n = text.length();
+        while (i < n) {
+            char ch = text.charAt(i);
+            if (ch == '\'') {
+                // 读出整个字符串字面量（'' 转义），然后看它后面是否跟 ::regclass 族。
+                int litEnd = readStringLiteral(text, i);
+                String literal = text.substring(i, litEnd);
+                int after = litEnd;
+                String castTarget = readDoubleColonIdent(text, after);
+                if (castTarget != null && isRegclassCast(castTarget)) {
+                    after += 2 + castTarget.length();
+                    String qualified = qualifyRegclassLiteral(database, literal, lowerPath);
+                    out.append(qualified == null ? literal : qualified);
+                    out.append("::").append(castTarget);
+                    i = after;
+                    continue;
+                }
+                out.append(literal);
+                i = litEnd;
+                continue;
+            }
+            if (ch == ':' && i + 1 < n && text.charAt(i + 1) == ':') {
+                String ident = readIdent(text, i + 2);
+                // 反解器对自定义类型总是写出 schema.type；路径可达时 PostgreSQL 只写裸名，
+                // 所以这里把限定名按同一规则规范化（剥掉可达 schema 的前缀）。
+                if (ident != null) {
+                    int afterIdent = i + 2 + ident.length();
+                    if (afterIdent < n && text.charAt(afterIdent) == '.') {
+                        String second = readIdent(text, afterIdent + 1);
+                        if (second != null) {
+                            String dotted = ident + "." + second;
+                            String full = dotted;
+                            if (dotted.startsWith("\"")) {
+                                // "schema"."name" 的引号形式
+                                full = unquoteDotted(dotted);
+                            }
+                            int dot = full.lastIndexOf('.');
+                            if (dot > 0) {
+                                String schema = full.substring(0, dot);
+                                String bare = full.substring(dot + 1);
+                                boolean visible = false;
+                                for (String p : lowerPath) {
+                                    if (p.equalsIgnoreCase(schema)) { visible = true; break; }
+                                }
+                                if (visible && isTypeBare(database, bare)) {
+                                    out.append("::").append(quoteIfNeeded(second));
+                                    i = afterIdent + 1 + second.length();
+                                    continue;
+                                }
+                                // 不可达：保持原样（连引号一起）
+                                out.append("::").append(dotted);
+                                i = afterIdent + 1 + second.length();
+                                continue;
+                            }
+                        }
+                    }
+                    String bare = ident.startsWith("\"") ? ident.substring(1, ident.length() - 1) : ident;
+                    String displayed = TypeNamespace.displayName(database, lowerPath, bare);
+                    if (displayed != null && !displayed.equals(bare)) {
+                        out.append("::").append(displayed);
+                        i += 2 + ident.length();
+                        continue;
+                    }
+                    out.append("::").append(ident);
+                    i += 2 + ident.length();
+                    continue;
+                }
+                out.append("::");
+                i += 2;
+                continue;
+            }
+            if ((Character.isJavaIdentifierStart(ch) || ch == '"')
+                    && ch != ':') {
+                // 函数调用：ident 紧跟 '(' 且该函数是库内自定义函数时按路径限定。
+                // pg_catalog 内置函数不在 database.getFunctions 里，天然不受影响。
+                String ident = readIdent(text, i);
+                if (ident != null && i + ident.length() < n && text.charAt(i + ident.length()) == '(') {
+                    String bare = ident.startsWith("\"") ? ident.substring(1, ident.length() - 1) : ident;
+                    java.util.Set<String> schemas = new java.util.LinkedHashSet<>();
+                    for (PgFunction f : database.getFunctions().values()) {
+                        if (bare.equalsIgnoreCase(f.getName()) && f.getSchemaName() != null) {
+                            schemas.add(f.getSchemaName());
+                        }
+                    }
+                    out.append(ident);
+                    if (schemas.size() == 1) {
+                        String schema = schemas.iterator().next();
+                        boolean visible = false;
+                        for (String p : lowerPath) {
+                            if (p.equalsIgnoreCase(schema)) { visible = true; break; }
+                        }
+                        if (!visible && !schema.equalsIgnoreCase("pg_catalog")) {
+                            out.setLength(out.length() - ident.length());
+                            out.append(schema).append(".").append(ident);
+                        }
+                    }
+                    i += ident.length();
+                    continue;
+                }
+                out.append(ch);
+                i++;
+                continue;
+            }
+            out.append(ch);
+            i++;
+        }
+        return out.toString();
+    }
+
+    /** 读一个单引号字面量（含 '' 转义），返回结束下标（含结尾引号）。 */
+    private static int readStringLiteral(String s, int start) {
+        int i = start + 1;
+        while (i < s.length()) {
+            if (s.charAt(i) == '\'') {
+                if (i + 1 < s.length() && s.charAt(i + 1) == '\'') { i += 2; continue; }
+                return i + 1;
+            }
+            i++;
+        }
+        return s.length();
+    }
+
+    /** 从 from 起若紧跟 "::ident"（含 "..." 引号形式）则返回 ident 文本，否则 null。 */
+    private static String readDoubleColonIdent(String s, int from) {
+        if (from + 1 >= s.length() || s.charAt(from) != ':' || s.charAt(from + 1) != ':') return null;
+        return readIdent(s, from + 2);
+    }
+
+    private static boolean isRegclassCast(String ident) {
+        String bare = ident.startsWith("\"") ? ident.substring(1, ident.length() - 1) : ident;
+        return bare.equals("regclass") || bare.equals("regprocedure") || bare.equals("regoper")
+                || bare.equals("regtype") || bare.equals("regconfig") || bare.equals("regdictionary");
+    }
+
+    /**
+     * 'name'::regclass 中的 name 按库内对象解析：先序列后表/视图，唯一裸名匹配才改写，
+     * schema 已在路径上则保持原样。
+     */
+    private static String qualifyRegclassLiteral(Database database, String literal, List<String> lowerPath) {
+        // 去掉引号与 '' 转义，得到对象名
+        String inner = literal.substring(1, literal.length() - 1).replace("''", "'");
+        String bare;
+        boolean wasQuoted = inner.startsWith("\"") && inner.endsWith("\"") && inner.length() > 1;
+        if (wasQuoted) bare = inner.substring(1, inner.length() - 1);
+        else bare = inner.toLowerCase(java.util.Locale.ROOT);
+
+        String foundSchema = null;
+        // 序列
+        for (String key : database.getSequences().keySet()) {
+            String schema = CatalogHelper.schemaOf(key);
+            String name = CatalogHelper.nameOf(key);
+            if (name.equalsIgnoreCase(bare)) {
+                if (lowerPath.contains(schema.toLowerCase(java.util.Locale.ROOT))) return null; // 路径可达，不动
+                foundSchema = schema;
+                break;
+            }
+        }
+        if (foundSchema == null) {
+            for (Map.Entry<String, Schema> e : database.getSchemas().entrySet()) {
+                if (e.getValue().getTable(bare) != null) {
+                    if (lowerPath.contains(e.getKey().toLowerCase(java.util.Locale.ROOT))) return null;
+                    foundSchema = e.getKey();
+                    break;
+                }
+            }
+        }
+        if (foundSchema == null) return null;
+        String qualified = foundSchema + "." + (wasQuoted
+                ? "\"" + bare + "\"" : bare.toLowerCase(java.util.Locale.ROOT));
+        return "'" + qualified.replace("'", "''") + "'";
+    }
+
+    /** 从 from 起读一个标识符（可选 "..." 引号形式），返回原文；无则 null。 */
+    /** 把 "a"."b" 或 a.b 形式的限定标识去掉引号与点，还原为 a.b 纯文本。 */
+    private static String unquoteDotted(String dotted) {
+        StringBuilder out = new StringBuilder(dotted.length());
+        int i = 0;
+        while (i < dotted.length()) {
+            if (dotted.charAt(i) == '"') {
+                int end = dotted.indexOf('"', i + 1);
+                if (end < 0) { out.append(dotted.substring(i)); break; }
+                out.append(dotted, i + 1, end);
+                i = end + 1;
+            } else if (dotted.charAt(i) == '.') {
+                out.append('.');
+                i++;
+            } else {
+                out.append(dotted.charAt(i));
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    /** bare 名需要引号时按双引号输出（沿用库内统一规则）。 */
+    private static String quoteIfNeeded(String bare) {
+        if (bare == null || bare.isEmpty()) return bare;
+        boolean plain = (Character.isLowerCase(bare.charAt(0)) || bare.charAt(0) == '_')
+                && bare.chars().allMatch(c -> Character.isLowerCase(c) || Character.isDigit(c) || c == '_');
+        if (plain) return bare;
+        return "\"" + bare.replace("\"", "\"\"") + "\"";
+    }
+
+    /** 名字是库内已注册的自定义类型（按裸名匹配，忽略 schema）。 */
+    private static boolean isTypeBare(Database database, String bare) {
+        if (bare == null) return false;
+        return TypeNamespace.find(database.typeKeys(), bare) != null;
+    }
+
+    private static String readIdent(String s, int from) {
+        if (from >= s.length()) return null;
+        char first = s.charAt(from);
+        if (first == '"') {
+            int end = s.indexOf('"', from + 1);
+            if (end < 0) return null;
+            return s.substring(from, end + 1);
+        }
+        if (!Character.isJavaIdentifierStart(first) && first != '_') return null;
+        int i = from + 1;
+        while (i < s.length() && (Character.isJavaIdentifierPart(s.charAt(i)) || s.charAt(i) == '$')) i++;
+        return s.substring(from, i);
+    }
+
     private boolean schemaVisibleForRef(String refSchema, String refTable) {
         if (refSchema == null) return true;
         if (executor.session == null) return "public".equalsIgnoreCase(refSchema);
-        for (String p : executor.session.getEffectiveSearchPath(false)) {
+        // 显示语义走严格路径：空 search_path 时连 public 的表都要限定（pg_dump 会话即如此）。
+        for (String p : executor.session.getRawSearchPath()) {
             Schema onPath = executor.database.getSchema(p);
             if (onPath == null) continue;
             // A schema earlier on the path that holds no table of this name hides nothing
@@ -2989,9 +3301,21 @@ class CatalogMetadataFunctions {
                 sb.append(") REFERENCES ");
                 if (sc.getReferencesTable() != null) {
                     // H16: only schema-qualify the referenced table when its schema is
-                    // NOT visible via the current search_path (matching PG).
-                    if (!schemaVisibleForRef(sc.getReferencesSchema(), sc.getReferencesTable())) {
-                        sb.append(sc.getReferencesSchema()).append(".");
+                    // NOT visible via the current search_path (matching PG). 写约束时没记
+                    // schema 的（CREATE TABLE 内联 REFERENCES），先按表名在库里找到它真正
+                    // 所在的 schema，否则空 search_path 的会话（pg_dump）会拿到一个还原不
+                    // 出来的裸名。
+                    String refSchema = sc.getReferencesSchema();
+                    if (refSchema == null) {
+                        for (Map.Entry<String, Schema> se : executor.database.getSchemas().entrySet()) {
+                            if (se.getValue().getTable(sc.getReferencesTable()) != null) {
+                                refSchema = se.getKey();
+                                break;
+                            }
+                        }
+                    }
+                    if (!schemaVisibleForRef(refSchema, sc.getReferencesTable())) {
+                        sb.append(refSchema).append(".");
                     }
                     sb.append(sc.getReferencesTable());
                 }
@@ -3702,7 +4026,9 @@ class CatalogMetadataFunctions {
     String roleNameOf(int oid) {
         String key = executor.systemCatalog.keyForOid(oid);
         if (key != null && key.startsWith("role:")) return key.substring(5);
-        return oid == 10 ? executor.database.bootstrapRoleName() : null;
+        if (oid == 10) return executor.database.bootstrapRoleName();
+        // 预定义系统角色的 OID 固定且不走 OID 供应商，按表反查（pg_database_owner 等）。
+        return CatalogSecurityBuilder.predefinedRoleNameOf(oid);
     }
 
     private static void appendProcSettings(StringBuilder sb, Object proconfig) {

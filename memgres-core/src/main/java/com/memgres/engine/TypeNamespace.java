@@ -161,11 +161,17 @@ final class TypeNamespace {
         if (session != null) {
             String temp = session.getTempSchemaName();
             if (temp != null) path.add(temp.toLowerCase(Locale.ROOT));
-            for (String s : session.getEffectiveSearchPath(false)) {
+            // Display follows the GUC exactly: with an empty search_path nothing is reachable
+            // bare, so public's types print qualified. Resolution keeps its own wider fallback
+            // through getEffectiveSearchPath; only what a reader sees goes through here.
+            for (String s : session.getRawSearchPath()) {
                 path.add(s.toLowerCase(Locale.ROOT));
             }
+        } else {
+            // No session to ask: the historical default applies, as every catalog reader before
+            // this distinction saw.
+            path.add("public");
         }
-        path.add("public");
         return new java.util.ArrayList<String>(path);
     }
 
@@ -273,7 +279,8 @@ final class TypeNamespace {
         if (session != null) {
             String temp = session.getTempSchemaName();
             if (temp != null) path.add(temp.toLowerCase(Locale.ROOT));
-            for (String s : session.getEffectiveSearchPath(false)) {
+            // 与 searchPath 一致：display 只认 GUC 原文，空 search_path 下一切都要限定。
+            for (String s : session.getRawSearchPath()) {
                 path.add(s.toLowerCase(Locale.ROOT));
             }
         } else {

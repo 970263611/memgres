@@ -1829,8 +1829,24 @@ public class Session {
     }
 
     public List<String> getEffectiveSearchPath(boolean includeImplicit) {
+        List<String> result = getRawSearchPath();
+        if (includeImplicit) result.add(0, "pg_catalog");
+        if (result.isEmpty() || (!result.contains("public") && result.size() == 1 && result.get(0).equals("pg_catalog"))) {
+            result.add("public");
+        }
+        return result;
+    }
+
+    /**
+     * The search path exactly as the GUC holds it: no fabrication, no convenience fallback.
+     * PostgreSQL prints a catalog name qualified whenever this path does not reach the schema
+     * it lives in — with {@code SET search_path = ''} nothing is reachable bare, and a display
+     * routine that quietly assumed public would print a name the dump reader cannot resolve.
+     * Name <em>resolution</em> keeps its own wider fallback via {@link #getEffectiveSearchPath};
+     * only display goes through this strict view.
+     */
+    public List<String> getRawSearchPath() {
         List<String> result = new ArrayList<>();
-        if (includeImplicit) result.add("pg_catalog");
         String searchPath = gucSettings.get("search_path");
         if (searchPath != null) {
             for (String sp : searchPath.split(",")) {
@@ -1838,9 +1854,6 @@ public class Session {
                 if (s.isEmpty() || s.equals("$user")) continue;
                 if (!result.contains(s)) result.add(s);
             }
-        }
-        if (result.isEmpty() || (!result.contains("public") && result.size() == 1 && result.get(0).equals("pg_catalog"))) {
-            result.add("public");
         }
         return result;
     }
@@ -1851,7 +1864,17 @@ public class Session {
     // when it is written plainly and kept as it stands when it is quoted. Folding the name again
     // here made PREPARE "P" and EXECUTE p the same statement, which in PostgreSQL they are not.
 
+    /** 预编译语句数量上限。无限制时，客户端可以不断 PREPARE 不同名字撑爆内存。 */
+    public static final int MAX_PREPARED_STATEMENTS = 1000;
+
     public void addPreparedStatement(String name, PreparedStmt stmt) {
+        // LinkedHashMap 是插入序，达到上限时淘汰最久未使用的条目（第一个）。
+        // 先移除再加，使重复 PREPARE 同名语句时该条目刷新到队尾。
+        preparedStatements.remove(name);
+        if (preparedStatements.size() >= MAX_PREPARED_STATEMENTS) {
+            String oldest = preparedStatements.keySet().iterator().next();
+            preparedStatements.remove(oldest);
+        }
         preparedStatements.put(name, stmt);
     }
 

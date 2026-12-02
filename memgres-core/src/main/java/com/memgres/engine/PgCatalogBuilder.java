@@ -245,7 +245,7 @@ public class PgCatalogBuilder {
             case "pg_views":
                 return stubs.buildPgViews();
             case "pg_indexes":
-                return stubs.buildPgIndexes();
+                return stubs.buildPgIndexes(session);
             case "pg_sequence":
                 return stubs.buildPgSequence();
             case "pg_sequences":

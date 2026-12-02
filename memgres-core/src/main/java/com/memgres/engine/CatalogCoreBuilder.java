@@ -2330,16 +2330,22 @@ class CatalogCoreBuilder {
         );
         Table table = new Table("pg_namespace", cols);
 
-        // Built-in namespaces; nspacl=NULL means "default ACL", which is what pg_dump expects
-        table.insertRow(new Object[]{oids.oid("ns:pg_catalog"), "pg_catalog", 10, 1, null});
-        table.insertRow(new Object[]{oids.oid("ns:information_schema"), "information_schema", 10, 1, null});
+        // Built-in namespaces; the owner is postgres (OID 10) and the ACL is what initdb sets:
+        // pg_catalog and information_schema grant the owner full rights and the public USAGE,
+        // while pg_toast carries no explicit ACL. nspacl=NULL elsewhere means "default ACL",
+        // which is what pg_dump expects. Rows are written in the physical order initdb leaves
+        // pg_namespace in (pg_toast, pg_catalog, public, information_schema): a reader that
+        // scans the table row by row sees that order, so it is the order to print.
+        String systemNsAcl = "{postgres=UC/postgres,=U/postgres}";
         table.insertRow(new Object[]{oids.oid("ns:pg_toast"), "pg_toast", 10, 1, null});
+        table.insertRow(new Object[]{oids.oid("ns:pg_catalog"), "pg_catalog", 10, 1, systemNsAcl});
 
         Set<String> listed = new HashSet<>();
         listed.add("pg_catalog");
         listed.add("information_schema");
         listed.add("pg_toast");
 
+        boolean infoSchemaEmitted = false;
         for (String schemaName : database.getSchemas().keySet()) {
             int ownerOid = CatalogHelper.resolveOwnerOid(database, oids, "schema:" + schemaName);
             String aclText = AclItems.text("SCHEMA",
@@ -2347,8 +2353,25 @@ class CatalogCoreBuilder {
                     database.aclTouched("SCHEMA", schemaName),
                     AclItems.grantsOn(database, "SCHEMA", schemaName),
                     database.aclGranteeOrder("SCHEMA", schemaName));
+            // initdb hands the public schema to the pg_database_owner role (OID 6171) with the
+            // matching default ACL; anything the session touched keeps what it wrote.
+            if ("public".equalsIgnoreCase(schemaName) && !database.aclTouched("SCHEMA", schemaName)) {
+                ownerOid = 6171;
+                aclText = "{pg_database_owner=UC/pg_database_owner,=U/pg_database_owner}";
+            }
             table.insertRow(new Object[]{oids.oid("ns:" + schemaName), schemaName, ownerOid, 1, aclText});
             listed.add(schemaName);
+            // information_schema is created right after public at database build time, so its
+            // row sits between public's and the session's own schemas.
+            if ("public".equalsIgnoreCase(schemaName)) {
+                table.insertRow(new Object[]{oids.oid("ns:information_schema"), "information_schema",
+                        10, 1, systemNsAcl});
+                infoSchemaEmitted = true;
+            }
+        }
+        if (!infoSchemaEmitted) {
+            table.insertRow(new Object[]{oids.oid("ns:information_schema"), "information_schema",
+                    10, 1, systemNsAcl});
         }
 
         // A namespace OID, once handed out, can outlive a DROP SCHEMA: dependent catalog rows

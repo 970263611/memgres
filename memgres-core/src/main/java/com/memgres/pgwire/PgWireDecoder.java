@@ -34,9 +34,10 @@ public class PgWireDecoder extends ByteToMessageDecoder {
     /**
      * The one message that legitimately carries unbounded data: COPY FROM STDIN rows. A client
      * declaring this length and then dribbling bytes used to make the decoder buffer up to 1GB
-     * per connection indefinitely.
+     * per connection indefinitely. Real drivers chunk COPY far below 64KB, so a 16MB ceiling
+     * keeps the per-connection buffer bounded without squeezing any of them.
      */
-    private static final int COPY_DATA_LIMIT = 0x3FFFFFFE;
+    private static final int COPY_DATA_LIMIT = 16 * 1024 * 1024;
 
     /** SQL text, parameter values and function arguments fit comfortably below this. */
     private static final int VALUE_MESSAGE_LIMIT = 16 * 1024 * 1024;

@@ -36,20 +36,35 @@ public class Memgres implements Closeable {
     private final boolean logStatements;
     private final String defaultDatabaseName;
     private final boolean autoCreateDatabases;
+    private final String authUser;
+    private final String authPassword;
+    private final boolean allowUsernameAsPassword;
+    private final boolean allowEmptyPassword;
     private final DatabaseRegistry registry;
     private final Database database;
     private PgWireServer server;
     private int actualPort;
     private DatabaseSnapshot snapshot;
 
-    private Memgres(int port, int maxConnections, int maxPreparedTransactions, String bindAddress, boolean logStatements,
+    protected Memgres(int port, int maxConnections, int maxPreparedTransactions, String bindAddress, boolean logStatements,
                     String defaultDatabaseName, boolean autoCreateDatabases) {
+        this(port, maxConnections, maxPreparedTransactions, bindAddress, logStatements,
+                defaultDatabaseName, autoCreateDatabases, "memgres", "memgres", true, false);
+    }
+
+    protected Memgres(int port, int maxConnections, int maxPreparedTransactions, String bindAddress, boolean logStatements,
+                    String defaultDatabaseName, boolean autoCreateDatabases,
+                    String authUser, String authPassword, boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
         this.requestedPort = port;
         this.maxConnections = maxConnections;
         this.bindAddress = bindAddress;
         this.logStatements = logStatements;
         this.defaultDatabaseName = defaultDatabaseName;
         this.autoCreateDatabases = autoCreateDatabases;
+        this.authUser = authUser;
+        this.authPassword = authPassword;
+        this.allowUsernameAsPassword = allowUsernameAsPassword;
+        this.allowEmptyPassword = allowEmptyPassword;
         this.registry = new DatabaseRegistry(defaultDatabaseName);
         this.registry.setMaxConnections(maxConnections);
         this.registry.setMaxPreparedTransactions(maxPreparedTransactions);
@@ -60,7 +75,7 @@ public class Memgres implements Closeable {
     public Memgres start() {
         // Instance setting takes precedence; fall back to deprecated static field
         if (logStatements) logAllStatements = true;
-        server = new PgWireServer(registry);
+        server = new PgWireServer(registry, authPassword, allowUsernameAsPassword, allowEmptyPassword);
         actualPort = server.start(requestedPort, bindAddress);
         LOG.info("Memgres started on port {}", actualPort);
         return this;
@@ -75,11 +90,11 @@ public class Memgres implements Closeable {
     }
 
     public String getUser() {
-        return "memgres";
+        return authUser;
     }
 
     public String getPassword() {
-        return "memgres";
+        return authPassword;
     }
 
     public Database getDatabase() {
@@ -120,13 +135,18 @@ public class Memgres implements Closeable {
     }
 
     public static class Builder {
-        private int port = 0; // 0 = random available port
+        private int port = 0;
         private int maxConnections = 100;
         private String bindAddress = "localhost";
         private boolean logAllStatements = false;
         private String defaultDatabaseName = "memgres";
         private boolean autoCreateDatabases = true;
         private int maxPreparedTransactions = 0;
+        private String authUser = "memgres";
+        private String authPassword = "memgres";
+        // 默认 true 保持内嵌测试客户端（大量 user=test/pass=test）兼容。
+        private boolean allowUsernameAsPassword = true;
+        private boolean allowEmptyPassword = false;
 
         public Builder port(int port) {
             this.port = port;
@@ -193,9 +213,39 @@ public class Memgres implements Closeable {
             return this;
         }
 
+        /** 设置认证用户名，同时作为 getUser() 返回值。默认 "memgres"。 */
+        public Builder authUser(String authUser) {
+            this.authUser = authUser;
+            return this;
+        }
+
+        /** 设置认证口令，同时作为 getPassword() 返回值。默认 "memgres"。 */
+        public Builder authPassword(String authPassword) {
+            this.authPassword = authPassword;
+            return this;
+        }
+
+        /**
+         * 是否允许"用户名即口令"的测试约定（user=x/pass=x 即可登录）。
+         * 默认 true 以保持内嵌测试兼容；对外部署时务必传 false。
+         */
+        public Builder allowUsernameAsPassword(boolean allow) {
+            this.allowUsernameAsPassword = allow;
+            return this;
+        }
+
+        /**
+         * 是否接受空口令。默认 false（拒绝）。仅当明确需要无口令内嵌实例时开启。
+         */
+        public Builder allowEmptyPassword(boolean allow) {
+            this.allowEmptyPassword = allow;
+            return this;
+        }
+
         public Memgres build() {
             return new Memgres(port, maxConnections, maxPreparedTransactions, bindAddress, logAllStatements,
-                    defaultDatabaseName, autoCreateDatabases);
+                    defaultDatabaseName, autoCreateDatabases,
+                    authUser, authPassword, allowUsernameAsPassword, allowEmptyPassword);
         }
     }
 }

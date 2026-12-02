@@ -412,6 +412,11 @@ public final class RuleDeparser {
      */
     public static String deparseIndexElement(Expression e, ColumnTypes cols) {
         String body = deparse(e, cols);
+        // AT TIME ZONE reaches the stored expression as an operator, and the rule deparser
+        // parenthesises an operator one layer more than an ordinary function call key carries:
+        // pg_get_indexdef prints `(((ts AT TIME ZONE 'UTC'::text)))` — three layers, where the
+        // body alone accounts for one.
+        if (e instanceof AtTimeZoneExpr) return "(" + body + ")";
         return looksLikeFunction(e) ? body : "(" + body + ")";
     }
 
@@ -1777,7 +1782,17 @@ public final class RuleDeparser {
     /** PG's {@code format_type_with_typemod}. */
     static String formatType(PgType t) {
         if (t == null) return "text";
-        if (t.custom != null) return quoteIdentifier(t.custom);
+        if (t.custom != null) {
+            // A qualified custom type is schema.type, two identifiers. Quoting the whole
+            // string would name one type literally called "public.order_status", which
+            // PostgreSQL cannot resolve; quote each part, as pg_get_indexdef does.
+            int dot = t.custom.lastIndexOf('.');
+            if (dot > 0 && dot < t.custom.length() - 1) {
+                return quoteIdentifier(t.custom.substring(0, dot)) + "."
+                        + quoteIdentifier(t.custom.substring(dot + 1));
+            }
+            return quoteIdentifier(t.custom);
+        }
         if (t.elem != null) return formatType(PgType.of(t.elem)) + "[]";
         switch (t.dt) {
             case INTEGER:
