@@ -410,14 +410,20 @@ class PgWireBinaryCodec {
                 return "<(" + f8(data, 0) + "," + f8(data, 8) + "),"
                         + f8(data, 16) + ">";
             }
-            // A bit string is its length then the bits themselves, most significant first.
+            // A bit string is a four-byte bit length then the bits themselves, most significant
+            // first. The bits start at byte 4, not byte 1: reading from 1 sampled the length
+            // field's own tail bytes and every synced bit string arrived all zeros.
             case BIT:
             case VARBIT: {
                 requireFieldLength(data, 4);
                 int bitLen = readInt4(data, 0);
+                if (bitLen < 0) throw new MemgresException("malformed binary bit string", "22P04");
+                if (bitLen > 0) {
+                    requireFieldLength(data, 4 + (bitLen + 7) / 8);
+                }
                 StringBuilder bits = new StringBuilder(bitLen);
                 for (int i = 0; i < bitLen; i++) {
-                    int b = data[1 + i / 8] & 0xFF;
+                    int b = data[4 + i / 8] & 0xFF;
                     bits.append(((b >> (7 - (i % 8))) & 1) == 1 ? '1' : '0');
                 }
                 return bits.toString();
