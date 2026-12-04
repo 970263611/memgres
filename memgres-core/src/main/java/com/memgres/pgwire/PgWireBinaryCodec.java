@@ -161,6 +161,19 @@ class PgWireBinaryCodec {
         if (paramOid == 3802 && bytes.length >= 1 && bytes[0] == 1) {
             return new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8);
         }
+        // name (OID 19): pq_sendstring appends one terminating NUL
+        if (paramOid == 19) {
+            int end = bytes.length;
+            while (end > 0 && bytes[end - 1] == 0) end--;
+            return new String(bytes, 0, end, StandardCharsets.UTF_8);
+        }
+        // int2vector (OID 22) / oidvector (OID 30): one-dimensional array binary (array_send)
+        if (paramOid == 22 && bytes.length >= 20) {
+            return decodeBinaryVector(bytes, 2);
+        }
+        if (paramOid == 30 && bytes.length >= 20) {
+            return decodeBinaryVector(bytes, 4);
+        }
         // Fallback: treat as text
         return new String(bytes, StandardCharsets.UTF_8);
     }
@@ -416,6 +429,20 @@ class PgWireBinaryCodec {
             case TSRANGE:
             case TSTZRANGE:
                 return decodeBinaryRange(data, rangeElementType(type));
+            // A name arrives through pq_sendstring: the value bytes plus one terminating NUL.
+            // Decoded whole, the NUL rode into the stored value and every later comparison
+            // against a plain string missed.
+            case NAME: {
+                int end = data.length;
+                while (end > 0 && data[end - 1] == 0) end--;
+                return new String(data, 0, end, StandardCharsets.UTF_8);
+            }
+            // int2vector/oidvector travel in one-dimensional array binary form (array_send),
+            // but PostgreSQL prints them space-separated without braces, so render that form.
+            case INT2VECTOR:
+                return decodeBinaryVector(data, 2);
+            case OIDVECTOR:
+                return decodeBinaryVector(data, 4);
             case BOOL_ARRAY:
             case INT2_ARRAY:
             case INT4_ARRAY:
@@ -732,6 +759,38 @@ class PgWireBinaryCodec {
     /** The SQLSTATE and wording PostgreSQL uses when a binary array's shape is not readable. */
     private static MemgresException badBinaryArray() {
         return new MemgresException("malformed binary array value", "22P02");
+    }
+
+    /**
+     * int2vector/oidvector binary: oidvectorsend/int2vectorsend delegate to array_send, so the
+     * payload is the one-dimensional array header (ndim, flags, element OID, one dim + lower
+     * bound) followed by elements that each carry their own 4-byte length prefix. PostgreSQL
+     * prints these types space-separated without braces, so the text handed to the input
+     * function is that form.
+     */
+    private static String decodeBinaryVector(byte[] data, int elemWidth) {
+        if (data.length < 20) throw badBinaryArray();
+        int offset = 0;
+        int ndim = readInt4(data, offset); offset += 4;
+        offset += 4; // flags
+        offset += 4; // element OID
+        if (ndim != 0 && ndim != 1) throw badBinaryArray();
+        if (ndim == 0) return "";
+        if (data.length - offset < 8) throw badBinaryArray();
+        int n = readInt4(data, offset); offset += 4;
+        offset += 4; // lower bound
+        if (n < 0 || n > (data.length - offset) / (4 + elemWidth)) throw badBinaryArray();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append(' ');
+            if (data.length - offset < 4) throw badBinaryArray();
+            int elen = readInt4(data, offset); offset += 4;
+            if (elen != elemWidth || data.length - offset < elemWidth) throw badBinaryArray();
+            int v = elemWidth == 4 ? readInt4(data, offset) : (short) readInt2(data, offset);
+            offset += elemWidth;
+            sb.append(v);
+        }
+        return sb.toString();
     }
 
     // ---- Encoding: binary values for DataRow (writes to ByteBuf) ----
