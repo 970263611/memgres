@@ -2503,6 +2503,35 @@ class DmlExecutor {
         return withCteScope(stmt.withClauses(), () -> executeUpdateInner(stmt));
     }
 
+    /**
+     * The rows an UPDATE or DELETE acts on, narrowed by an index when the statement's shape lets
+     * the read path's probe answer its WHERE, or null to scan every target relation in full.
+     *
+     * <p>The probe is refused — and the statement keeps its full scan — for every shape that
+     * reads qualification from somewhere the probe does not know or that spreads the relation's
+     * rows over relations of their own: ONLY, partitions and inheritance children, UPDATE FROM
+     * and DELETE USING, a write through a view, and a table row-level security filters. What
+     * survives those refusals is a single stored relation probed with the same guards the read
+     * path applies — repeatable-read snapshots, another session's uncommitted work, key values
+     * that do not match the column's storage form — each falling back to the scan it answered
+     * before this path existed.
+     *
+     * <p>Row-level security is refused not because the probe would answer it wrongly — its
+     * candidates are a superset of the rows the WHERE qualifies, and the policy is evaluated
+     * row by row downstream either way — but because a write path gains nothing from the
+     * narrowing that is worth reasoning about a second interaction for.
+     */
+    private List<Object[]> writeRowsByIndex(Table table, List<Table> targets, boolean only,
+                                            boolean joinsExtraRelations, Expression where,
+                                            String alias, String tableName, String schemaName) {
+        if (only || joinsExtraRelations || where == null) return null;
+        if (targets.size() != 1 || targets.get(0) != table) return null;
+        if (activeViewWriteTarget != null) return null;
+        if (table.isRlsEnabled()) return null;
+        return executor.fromResolver.probeRowsForWrite(table, schemaName + "." + tableName,
+                alias != null ? alias : tableName, tableName, where, executor.session);
+    }
+
     private QueryResult executeUpdateInner(UpdateStmt stmt) {
         // Check read-only transaction
         checkReadOnly("UPDATE");
@@ -2672,10 +2701,22 @@ class DmlExecutor {
         }
         Map<Object[], Table> updateRowOwner = new IdentityHashMap<>();
         List<Object[]> rows = new ArrayList<>();
-        for (Table t : updateTargets) {
-            for (Object[] r : t.getRows()) {
-                rows.add(r);
-                updateRowOwner.put(r, t);
+        // A point UPDATE need not read the relation to find its rows: the probe the read path
+        // serves SELECT with is asked first, and only its refusal falls to a full pass. What
+        // the probe hands back is a superset of the rows the WHERE qualifies, and the
+        // qualification below still decides row by row, so the probe narrows and never rules.
+        List<Object[]> probedRows = writeRowsByIndex(table, updateTargets, stmt.only(),
+                stmt.from() != null && !stmt.from().isEmpty(),
+                stmt.where(), stmt.alias(), stmt.table(), schemaName);
+        if (probedRows != null) {
+            rows.addAll(probedRows);
+            for (Object[] r : probedRows) updateRowOwner.put(r, table);
+        } else {
+            for (Table t : updateTargets) {
+                for (Object[] r : t.getRows()) {
+                    rows.add(r);
+                    updateRowOwner.put(r, t);
+                }
             }
         }
         // What the statement may reach before its own WHERE has said a word. An UPDATE through an
@@ -3920,13 +3961,23 @@ class DmlExecutor {
             DmlPartitionHelper.collectRelationAndDescendants(table, tablesToScan);
         }
 
-        // Build list of (owningTable, row) pairs
+        // Build list of (owningTable, row) pairs. As on the UPDATE path: the read path's probe
+        // narrows a point DELETE before a row is read, and only its refusal scans in full. The
+        // candidates it hands back still pass the WHERE row by row, so narrowing never rules.
         List<Object[]> allRows = new ArrayList<>();
         Map<Object[], Table> rowOwner = new IdentityHashMap<>();
-        for (Table t : tablesToScan) {
-            for (Object[] row : t.getRows()) {
-                allRows.add(row);
-                rowOwner.put(row, t);
+        List<Object[]> probedRows = writeRowsByIndex(table, tablesToScan, stmt.only(),
+                stmt.using() != null && !stmt.using().isEmpty(),
+                stmt.where(), stmt.alias(), stmt.table(), schemaName);
+        if (probedRows != null) {
+            allRows.addAll(probedRows);
+            for (Object[] r : probedRows) rowOwner.put(r, table);
+        } else {
+            for (Table t : tablesToScan) {
+                for (Object[] row : t.getRows()) {
+                    allRows.add(row);
+                    rowOwner.put(row, t);
+                }
             }
         }
         // What the statement may reach before its own WHERE has said a word: the rows the view

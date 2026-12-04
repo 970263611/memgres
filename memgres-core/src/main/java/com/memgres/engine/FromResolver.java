@@ -3883,6 +3883,46 @@ class FromResolver {
         return null;
     }
 
+    /**
+     * The rows an index can answer an UPDATE or DELETE's WHERE with, or null to scan in full.
+     *
+     * <p>The same machinery the read path probes with, handed to the write statements so a
+     * point UPDATE or DELETE stops paying for a pass over the relation it does not need. The
+     * guards mirror {@link #indexProbe}'s exactly, and one more sits with the caller: a write
+     * whose rows the statement names through ONLY, a view, partitions, inheritance or a FROM /
+     * USING join is left to the scan, because those shapes either spread the relation's rows
+     * over relations of their own or read qualification from somewhere the probe does not know.
+     *
+     * <p>What the probe hands back is a superset of the rows that qualify — an equality key is
+     * exact, a range key is a span — and the statement's WHERE still decides which of them it
+     * acts on. The probe never decides. Every guard that refuses here makes the statement read
+     * the relation in full, which is the answer it gave before this path existed; nothing that
+     * the old scan reached is out of reach now.
+     *
+     * <p>The rows are the stored arrays of the relation, the very objects a scan would have
+     * collected, so an owner map keyed on row identity keeps working unchanged.
+     */
+    List<Object[]> probeRowsForWrite(Table table, String schemaTableKey, String alias,
+                                     String tableName, Expression where, Session session) {
+        if (table == null || where == null || table.getIndexes().isEmpty()) return null;
+        if (!table.getPartitions().isEmpty() || !table.getChildren().isEmpty()
+                || table.getParentTable() != null) return null;
+        if (session != null && !indexReflectsWhatSessionMaySee(schemaTableKey, session)) return null;
+
+        Map<String, Object> equalities = collectEqualityKeys(alias, tableName, table, where);
+        if (equalities != null && !equalities.isEmpty()) {
+            List<Object[]> found = probeIndexes(table, equalities, true);
+            if (found == null) found = probeIndexes(table, equalities, false);
+            if (found != null) return found;
+        }
+        Map<String, RangeSpec> ranges = collectRangeKeys(alias, table, where);
+        if (ranges != null && !ranges.isEmpty()) {
+            List<Object[]> found = probeRangeIndexes(table, ranges);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     /** Look up {@code equalities} in the table's unique or non-unique indexes, or null for none. */
     private List<Object[]> probeIndexes(Table table, Map<String, Object> equalities, boolean unique) {
         List<Column> columns = table.getColumns();
@@ -3918,7 +3958,12 @@ class FromResolver {
      */
     private Map<String, RangeSpec> collectRangeKeys(SelectStmt.TableRef tableRef, Table table,
                                                     Expression where) {
-        String alias = tableRef.alias() != null ? tableRef.alias() : tableRef.table();
+        return collectRangeKeys(tableRef.alias() != null ? tableRef.alias() : tableRef.table(),
+                table, where);
+    }
+
+    private Map<String, RangeSpec> collectRangeKeys(String alias, Table table,
+                                                    Expression where) {
         Map<String, RangeSpec> ranges = null;
         for (Expression pred : flattenAndPredicates(where)) {
             if (pred instanceof BetweenExpr) {
@@ -4183,7 +4228,13 @@ class FromResolver {
      */
     private Map<String, Object> collectEqualityKeys(SelectStmt.TableRef tableRef, Table table,
                                                     Expression where) {
-        String alias = tableRef.alias() != null ? tableRef.alias() : tableRef.table();
+        return collectEqualityKeys(
+                tableRef.alias() != null ? tableRef.alias() : tableRef.table(),
+                tableRef.table(), table, where);
+    }
+
+    private Map<String, Object> collectEqualityKeys(String alias, String tableName, Table table,
+                                                    Expression where) {
         Map<String, Object> equalities = null;
         for (Expression pred : flattenAndPredicates(where)) {
             if (!(pred instanceof BinaryExpr)) continue;
@@ -4200,7 +4251,7 @@ class FromResolver {
             }
             if (ref == null || ref.column() == null) continue;
             if (ref.table() != null && !ref.table().equalsIgnoreCase(alias)
-                    && !ref.table().equalsIgnoreCase(tableRef.table())) continue;
+                    && !ref.table().equalsIgnoreCase(tableName)) continue;
             int colIdx = table.getColumnIndex(ref.column());
             if (colIdx < 0) continue;
             Column column = table.getColumns().get(colIdx);
