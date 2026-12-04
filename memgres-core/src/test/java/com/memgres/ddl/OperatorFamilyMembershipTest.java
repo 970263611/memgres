@@ -29,7 +29,7 @@ class OperatorFamilyMembershipTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE OPERATOR FAMILY zofm_b USING btree");
             s.execute("CREATE OPERATOR FAMILY zofm_h USING hash");

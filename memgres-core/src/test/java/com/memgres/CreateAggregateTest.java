@@ -37,7 +37,7 @@ class CreateAggregateTest {
     }
 
     private Connection connect() throws SQLException {
-        return DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        return DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     // ---- Basic SFUNC + STYPE ----

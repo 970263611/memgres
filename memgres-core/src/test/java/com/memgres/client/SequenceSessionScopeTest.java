@@ -23,9 +23,9 @@ class SequenceSessionScopeTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         first = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         second = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         first.setAutoCommit(true);
         second.setAutoCommit(true);
     }
@@ -84,7 +84,7 @@ class SequenceSessionScopeTest {
         freshSequence("sst_c");
         // a connection of its own, since lastval reflects everything the session has drawn
         try (Connection fresh = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             assertEquals("1", scalar(first, "SELECT nextval('sst_c')::text"));
             assertState(fresh, "55000", "SELECT lastval()");
             assertEquals("1", scalar(first, "SELECT lastval()::text"));

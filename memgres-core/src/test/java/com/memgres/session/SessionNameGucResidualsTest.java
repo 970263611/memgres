@@ -32,7 +32,7 @@ class SessionNameGucResidualsTest {
 
     private Connection conn() throws SQLException {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

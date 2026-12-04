@@ -311,9 +311,9 @@ public class Database {
 
     /**
      * The order in which the sessions waiting for a row began waiting, one number each, kept for
-     * as long as {@link #waitingFor} holds them. Which session a deadlock over rows is reported to
-     * is decided from it: see {@link #isDeadlockVictim}. A wait for a table or advisory lock is
-     * not entered here, and such a deadlock is still reported to the session that closes the cycle.
+     * as long as {@link #waitingFor} holds them. It records the shape of a wait, not who is to
+     * blame for a cycle: the session a deadlock is reported to is the one whose own timer expired
+     * and found the cycle (see {@link #waitClosesCycle}), which is how PostgreSQL decides it.
      */
     private final Map<Session, Long> waitingSince = new ConcurrentHashMap<>();
     private final AtomicLong waitSeq = new AtomicLong(0);
@@ -448,7 +448,7 @@ public class Database {
                     if (session != null) {
                         waitingFor.put(session, holder);
                         registered = true;
-                        if (isDeadlockVictim(session, holder)) {
+                        if (waitClosesCycle(session, holder)) {
                             throw new MemgresException("deadlock detected", "40P01");
                         }
                     }
@@ -874,7 +874,10 @@ public class Database {
     public Map<Object[], long[]> getRowMeta(String tableKey) {
         Table storage = relationNamed(tableKey);
         if (storage != null) return storage.getRowMeta();
-        return tableRowMeta.computeIfAbsent(tableKey, k -> new IdentityHashMap<>());
+        // The inner map is shared across sessions that touch a name with no live relation
+        // (a query scratch relation or a dropped table), so guard it the same way Table does.
+        return tableRowMeta.computeIfAbsent(tableKey,
+                k -> java.util.Collections.synchronizedMap(new IdentityHashMap<>()));
     }
 
     /** The relation a {@code schema.table} key names, or null when nothing answers to it. */
@@ -955,8 +958,20 @@ public class Database {
     private final Map<String, Map<String, List<Object[]>>> exportedSnapshots = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong snapshotCounter = new java.util.concurrent.atomic.AtomicLong(1);
 
-    /** Export a snapshot: capture current state of all tables and return a snapshot ID. */
-    public String exportSnapshot() {
+    /**
+     * Export a snapshot: capture the state of every table as the exporting session sees it.
+     *
+     * <p>The physical rows in a table include another session's uncommitted INSERTs and the
+     * after-images of its uncommitted UPDATEs, and omit the rows it has uncommittedly deleted.
+     * Copying those bytes verbatim would let a session that imports this snapshot read data
+     * no transaction ever committed — a dirty read. PostgreSQL exports the caller's view, so
+     * the same visibility filter a SELECT applies is used here: drop other sessions' pending
+     * inserts, restore the pre-image of their pending updates, and add back their pending
+     * deletes.
+     *
+     * @param exporter the session calling pg_export_snapshot; null exports the committed state
+     */
+    public String exportSnapshot(Session exporter) {
         long id = snapshotCounter.getAndIncrement();
         String snapshotId = String.format("%08X-%08X-%d", id, id, 1);
         Map<String, List<Object[]>> snapshot = new LinkedHashMap<>();
@@ -964,9 +979,37 @@ public class Database {
             String schemaName = schemaEntry.getKey();
             for (Map.Entry<String, Table> tableEntry : schemaEntry.getValue().getTables().entrySet()) {
                 String key = schemaName + "." + tableEntry.getKey();
-                List<Object[]> rows = tableEntry.getValue().getRows();
+                Table table = tableEntry.getValue();
+                List<Object[]> rows = table.getRows();
+
+                // Collect what other in-flight transactions have done to this relation.
+                Set<Object[]> otherInserts = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                Map<Object[], Object[]> otherUpdates = new IdentityHashMap<>();
+                List<Object[]> otherDeletes = new ArrayList<>();
+                if (exporter != null) {
+                    for (Session other : getActiveSessions()) {
+                        if (other == exporter || !other.isInTransaction()) continue;
+                        otherInserts.addAll(other.getUncommittedInserts(key));
+                        otherUpdates.putAll(other.getUncommittedUpdates(key));
+                        otherDeletes.addAll(other.getUncommittedDeletes(key));
+                    }
+                }
+
                 List<Object[]> copy = new ArrayList<>(rows.size());
-                for (Object[] row : rows) copy.add(java.util.Arrays.copyOf(row, row.length));
+                for (Object[] row : rows) {
+                    if (otherInserts.contains(row)) continue;            // not committed yet
+                    Object[] before = otherUpdates.get(row);
+                    Object[] visible = before != null ? before : row;     // pre-update image
+                    copy.add(java.util.Arrays.copyOf(visible, visible.length));
+                }
+                // A row another session deleted is still committed, so it stays visible.
+                for (Object[] deleted : otherDeletes) {
+                    if (!otherInserts.contains(deleted)) {
+                        Object[] before = otherUpdates.get(deleted);
+                        Object[] visible = before != null ? before : deleted;
+                        copy.add(java.util.Arrays.copyOf(visible, visible.length));
+                    }
+                }
                 snapshot.put(key, copy);
             }
         }
@@ -3991,7 +4034,7 @@ public class Database {
                         // measured on PG 18; the order the waits began in is kept only for waits
                         // for a row, so a cycle of advisory waits is still decided by arrival.
                         waitingFor.put(session, blocker);
-                        if (isDeadlockVictim(session, blocker)) {
+                        if (waitClosesCycle(session, blocker)) {
                             noteNotWaiting(session);
                             throw new MemgresException("deadlock detected", "40P01");
                         }
@@ -4155,6 +4198,8 @@ public class Database {
         if (waiter == null || blocker == null) return;
         long timeoutMs = lockWaitBudget(waiter);
         long deadline = timeoutMs == Long.MAX_VALUE ? Long.MAX_VALUE : System.currentTimeMillis() + timeoutMs;
+        final long deadlockAfterMs = deadlockTimeoutMs(waiter);
+        long nextDeadlockCheck = System.nanoTime() + deadlockAfterMs * 1_000_000L;
         noteWaiting(waiter, blocker);
         try {
             while (stillBlocked.getAsBoolean()) {
@@ -4165,8 +4210,11 @@ public class Database {
                 // the row is still in the way: returning here for a blocker they still count
                 // turns their retry loop into a spin that no cancel can reach.
                 if (blocker.isDoomed() || !blocker.isInTransaction()) return;
-                if (isDeadlockVictim(waiter, blocker)) {
-                    throw new MemgresException("deadlock detected", "40P01");
+                if (System.nanoTime() >= nextDeadlockCheck) {
+                    if (waitClosesCycle(waiter, blocker)) {
+                        throw new MemgresException("deadlock detected", "40P01");
+                    }
+                    nextDeadlockCheck = System.nanoTime() + deadlockAfterMs * 1_000_000L;
                 }
                 StatementCancel.check();
                 if (System.currentTimeMillis() >= deadline) {
@@ -4199,36 +4247,41 @@ public class Database {
     }
 
     /**
-     * Whether the session about to wait is the one the deadlock it would close is reported to.
+     * How long a session waits on a lock before running the deadlock detector, in milliseconds.
      *
-     * <p>False when waiting for {@code blocker} closes no cycle at all, and false when the cycle
-     * holds a session that has been waiting for a row longer than this one. Every backend that
-     * waits arms a {@code deadlock_timeout} of its own, so the one that has been waiting longest
-     * is the one whose timer fires first, runs the detector and is refused; the others are left to
-     * carry on once it has released what it held. Measured on PostgreSQL 18 with two sessions
-     * deadlocking over two rows, either way round: the session that began waiting first is the one
-     * told "deadlock detected", and the other's statement finishes the moment it is.
-     *
-     * <p>A cycle holding a wait whose order is not kept -- for a table or an advisory lock -- is
-     * reported to the session that closes it, which is what every deadlock here was reported to
-     * before rows were told apart.
+     * <p>PostgreSQL does not look for a cycle the moment a session blocks: it waits
+     * {@code deadlock_timeout} (one second by default) and then walks the wait-for graph. A
+     * session that reports a deadlock every few milliseconds is not only noisy -- it refuses
+     * statements that would have completed once the holder committed, because the cycle it sees
+     * at that instant may be one that is about to resolve itself.</p>
      */
-    private boolean isDeadlockVictim(Session requester, Session blocker) {
-        Set<Session> cycle = new HashSet<>();
+    private static long deadlockTimeoutMs(Session session) {
+        if (session == null) return 1000L;
+        long configured = GucSettings.parseTimeoutMillis(
+                session.getGucSettings().get("deadlock_timeout"));
+        return configured > 0 ? configured : 1000L;
+    }
+
+    /**
+     * Whether waiting for {@code blocker} would close a cycle back to {@code requester}.
+     *
+     * <p>PostgreSQL reports a deadlock to the backend that detected it: the one whose
+     * {@code deadlock_timeout} expired and whose walk of the wait-for graph arrived back where it
+     * started. The others in the cycle are left waiting, and their statements complete as soon as
+     * the victim's locks go away. Deciding it the other way round -- refusing whichever session
+     * had been waiting longest -- is observable: measured against PostgreSQL 18 with two sessions
+     * deadlocking over two rows, the session that closed the cycle is the one told
+     * {@code 40P01}, and the session that had been waiting longer acquires the row.</p>
+     */
+    private boolean waitClosesCycle(Session requester, Session blocker) {
+        Set<Session> seen = new HashSet<>();
         Session current = blocker;
-        while (current != null && current != requester) {
-            if (!cycle.add(current)) return false; // a cycle this session is not part of
+        while (current != null) {
+            if (current == requester) return true;
+            if (!seen.add(current)) return false; // a cycle this session is not part of
             current = waitingFor.get(current);
         }
-        if (current == null) return false; // no cycle: the chain ends at a session that is running
-        Long mine = waitingSince.get(requester);
-        if (mine == null) return true;
-        for (Session other : cycle) {
-            Long theirs = waitingSince.get(other);
-            if (theirs == null) return true;
-            if (theirs < mine) return false;
-        }
-        return true;
+        return false;
     }
 
     /**
@@ -4240,9 +4293,13 @@ public class Database {
      */
     public void lockRowWaiting(String tableName, Object[] row, Session session, String mode) {
         final long timeoutMs = lockWaitBudget(session);
-        final long pollMs = 10L;
+        final long pollMs = 5L;
         final long deadline = timeoutMs == Long.MAX_VALUE
                 ? Long.MAX_VALUE : System.currentTimeMillis() + timeoutMs;
+        // The detector runs on this session's own clock, starting when this session began waiting,
+        // the way PostgreSQL arms one deadlock_timeout per backend.
+        final long deadlockAfterMs = deadlockTimeoutMs(session);
+        long nextDeadlockCheck = System.nanoTime() + deadlockAfterMs * 1_000_000L;
 
         Map<Object[], List<LockEntry>> locks =
                 rowLocks.computeIfAbsent(tableName.toLowerCase(java.util.Locale.ROOT), k -> new IdentityHashMap<>());
@@ -4269,12 +4326,17 @@ public class Database {
                 }
             }
             // Register that this session is waiting for the blocker, and only then ask whether the
-            // wait closes a cycle: which session a deadlock is reported to is decided from how long
-            // each of them has been waiting, so this one has to stand in the graph to be weighed.
+            // wait closes a cycle: a cycle is discovered by walking that graph, so this session has
+            // to stand in it before the walk can arrive back here.
             noteWaiting(session, blocker);
-            if (isDeadlockVictim(session, blocker)) {
-                noteNotWaiting(session);
-                throw new MemgresException("deadlock detected", "40P01");
+            if (System.nanoTime() >= nextDeadlockCheck) {
+                if (waitClosesCycle(session, blocker)) {
+                    noteNotWaiting(session);
+                    throw new MemgresException("deadlock detected", "40P01");
+                }
+                // Nothing yet. Re-arm, so a cycle formed later is still found while this session
+                // goes on waiting; PostgreSQL re-runs its check on the same interval.
+                nextDeadlockCheck = System.nanoTime() + deadlockAfterMs * 1_000_000L;
             }
 
             // Check cancellation and timeout

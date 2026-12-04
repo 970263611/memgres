@@ -33,7 +33,7 @@ class PgFeaturesTest {
         return DriverManager.getConnection(
                 memgres.getJdbcUrl(),
                 memgres.getUser(),
-                memgres.getPassword()
+                ""
         );
     }
 

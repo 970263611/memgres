@@ -31,7 +31,7 @@ class QualifierScopeResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE zz_sc0 (a int)");
             st.execute("CREATE TABLE zz_sc1 (b int)");

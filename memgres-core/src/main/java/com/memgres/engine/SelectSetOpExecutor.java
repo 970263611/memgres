@@ -20,7 +20,19 @@ class SelectSetOpExecutor {
     }
 
     QueryResult executeSetOp(SetOpStmt stmt) {
-        rejectLock(stmt);
+        // A row lock written anywhere in the operation is refused once, from the outermost
+        // level, where the walk sees every nested arm; the per-arm repeats step aside (see
+        // AstExecutor.setOpArmDepth) so an n-row VALUES chain is not walked n times.
+        if (executor.setOpArmDepth == 0) rejectLock(stmt);
+        executor.setOpArmDepth++;
+        try {
+            return executeSetOpArms(stmt);
+        } finally {
+            executor.setOpArmDepth--;
+        }
+    }
+
+    private QueryResult executeSetOpArms(SetOpStmt stmt) {
         // A set operation is one relation to the query reading it, so a qualification that query
         // pushed down into it belongs to every arm and not only to the first arm to take it.
         String derivedAs = executor.fromResolver.derivedRelation;

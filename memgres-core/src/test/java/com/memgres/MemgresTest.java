@@ -32,7 +32,7 @@ class MemgresTest {
         return DriverManager.getConnection(
                 memgres.getJdbcUrl(),
                 memgres.getUser(),
-                memgres.getPassword()
+                ""
         );
     }
 

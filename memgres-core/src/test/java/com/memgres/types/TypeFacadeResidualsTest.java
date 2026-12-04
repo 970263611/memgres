@@ -32,7 +32,7 @@ class TypeFacadeResidualsTest {
     @BeforeEach
     void connect() throws SQLException {
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 

@@ -22,7 +22,7 @@ class ConcurrencyTransactionTest {
     @BeforeAll
     static void setup() throws Exception {
         memgres = Memgres.builder().port(0).maxConnections(20).maxPreparedTransactions(10).build().start();
-        url = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        url = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         // Enable two-phase commit (disabled by default like PG)
         try (Connection c = DriverManager.getConnection(url, "test", "test");
              var s = c.createStatement()) {

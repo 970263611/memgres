@@ -31,7 +31,7 @@ class ParallelDumpProtocolTest {
         memgres = Memgres.builder().port(0).build().start();
         setupConn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         setupConn.setAutoCommit(true);
         // Use the same schema as PgDumpFormatsTest
         PgDumpFromMemgresTest.populateReferenceSchema(setupConn);
@@ -66,7 +66,7 @@ class ParallelDumpProtocolTest {
         assertFalse(tables.isEmpty(), "Should find user tables");
 
         // === MASTER connection ===
-        Connection master = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        Connection master = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
         master.setAutoCommit(false);
 
         try (Statement ms = master.createStatement()) {
@@ -105,7 +105,7 @@ class ParallelDumpProtocolTest {
             }
 
             // === WORKER 1: uses COPY TO stdout (actual pg_dump protocol) ===
-            Connection w1 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+            Connection w1 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
             w1.setAutoCommit(false);
             CopyManager cm1 = new CopyManager(w1.unwrap(BaseConnection.class));
             try (Statement ws1 = w1.createStatement()) {
@@ -124,7 +124,7 @@ class ParallelDumpProtocolTest {
             w1.close();
 
             // === WORKER 2: uses COPY TO stdout ===
-            Connection w2 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+            Connection w2 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
             w2.setAutoCommit(false);
             CopyManager cm2 = new CopyManager(w2.unwrap(BaseConnection.class));
             try (Statement ws2 = w2.createStatement()) {
@@ -167,7 +167,7 @@ class ParallelDumpProtocolTest {
         }
 
         List<String> failures = new ArrayList<>();
-        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
         CopyManager cm = new CopyManager(conn.unwrap(BaseConnection.class));
 
         for (String tbl : tables) {
@@ -193,7 +193,7 @@ class ParallelDumpProtocolTest {
     void multi_table_lock_statement() throws Exception {
         String jdbcUrl = memgres.getJdbcUrl() + "?preferQueryMode=simple";
 
-        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
         conn.setAutoCommit(false);
         try (Statement s = conn.createStatement()) {
             s.execute("BEGIN");
@@ -202,7 +202,7 @@ class ParallelDumpProtocolTest {
             s.execute("LOCK TABLE public.customers, public.orders, public.products IN ACCESS SHARE MODE");
 
             // Verify locks are compatible — a second connection should also get ACCESS SHARE
-            Connection conn2 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+            Connection conn2 = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
             conn2.setAutoCommit(false);
             try (Statement s2 = conn2.createStatement()) {
                 s2.execute("BEGIN");
@@ -238,7 +238,7 @@ class ParallelDumpProtocolTest {
         }
         assertFalse(tables.isEmpty());
 
-        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        Connection conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
         conn.setAutoCommit(false);
         try (Statement s = conn.createStatement()) {
             s.execute("BEGIN");

@@ -279,7 +279,8 @@ final class TypeNamespace {
         if (session != null) {
             String temp = session.getTempSchemaName();
             if (temp != null) path.add(temp.toLowerCase(Locale.ROOT));
-            // 与 searchPath 一致：display 只认 GUC 原文，空 search_path 下一切都要限定。
+            // Matches searchPath: display trusts the GUC text alone, and under an empty
+            // search_path everything must be written schema-qualified.
             for (String s : session.getRawSearchPath()) {
                 path.add(s.toLowerCase(Locale.ROOT));
             }

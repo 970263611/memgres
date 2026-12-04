@@ -11,7 +11,7 @@ import java.util.*;
  */
 public class ClientPgCompareTest {
 
-    static final String PG_URL = "jdbc:postgresql://localhost:5432/memgrestest?preferQueryMode=simple";
+    static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
     static final String PG_USER = "memgres";
     static final String PG_PASS = "memgres";
 
@@ -19,7 +19,7 @@ public class ClientPgCompareTest {
         // Start Memgres
         Memgres memgres = Memgres.builder().port(0).build().start();
         Connection memConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         memConn.setAutoCommit(true);
 
         // Connect to PG 18

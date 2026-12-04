@@ -23,7 +23,7 @@ class ConnectionPoolTest {
     @BeforeAll
     static void setup() throws Exception {
         memgres = Memgres.builder().port(0).maxConnections(20).build().start();
-        jdbcUrl = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        jdbcUrl = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         // Set up shared schema
         try (Connection conn = DriverManager.getConnection(jdbcUrl, "test", "test");
              Statement st = conn.createStatement()) {
@@ -340,7 +340,7 @@ class ConnectionPoolTest {
     void testMaxConnectionsEnforced() throws Exception {
         // Create a memgres instance with a very small limit
         try (Memgres limited = Memgres.builder().port(0).maxConnections(3).build().start()) {
-            String url = "jdbc:postgresql://localhost:" + limited.getPort() + "/test";
+            String url = "jdbc:postgresql://127.0.0.1:" + limited.getPort() + "/test";
 
             Connection[] conns = new Connection[3];
             try {
@@ -375,7 +375,7 @@ class ConnectionPoolTest {
     @Test
     void testConnectionLimitReleasedOnClose() throws Exception {
         try (Memgres limited = Memgres.builder().port(0).maxConnections(2).build().start()) {
-            String url = "jdbc:postgresql://localhost:" + limited.getPort() + "/test";
+            String url = "jdbc:postgresql://127.0.0.1:" + limited.getPort() + "/test";
 
             // Open and close connections repeatedly to verify slots are released
             for (int round = 0; round < 5; round++) {
@@ -795,7 +795,7 @@ class ConnectionPoolTest {
     void testShowMaxConnectionsDifferentInstance() throws Exception {
         // Create a separate instance with a different max
         try (Memgres db2 = Memgres.builder().port(0).maxConnections(5).build().start()) {
-            String url2 = "jdbc:postgresql://localhost:" + db2.getPort() + "/test";
+            String url2 = "jdbc:postgresql://127.0.0.1:" + db2.getPort() + "/test";
             try (Connection conn = DriverManager.getConnection(url2, "test", "test");
                  Statement st = conn.createStatement()) {
                 ResultSet rs = st.executeQuery("SHOW max_connections");

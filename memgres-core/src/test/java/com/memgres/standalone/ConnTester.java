@@ -9,7 +9,7 @@ public class ConnTester {
   public static void main(String[] args) throws Exception {
     Memgres.logAllStatements = true;
     Memgres memgres = Memgres.builder().port(40000).build().start();
-    System.out.println("Got: " + memgres.getJdbcUrl() + " - " + memgres.getUser() + " - " + memgres.getPassword());
+    System.out.println("Got: " + memgres.getJdbcUrl() + " - " + memgres.getUser() + " - " + "");
     for(int i = 0; i < 1000; i++) {
       Thread.sleep(1000_000);
     }

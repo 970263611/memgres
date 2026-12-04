@@ -20,7 +20,7 @@ class BuiltinFunctionsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
     }
@@ -570,7 +570,7 @@ class BuiltinFunctionsTest {
             ResultSet rs = stmt.executeQuery("SELECT version()");
             assertTrue(rs.next());
             String val = rs.getString(1);
-            assertTrue(val.contains("PostgreSQL") && val.contains("18.0"));
+            assertTrue(val.contains("PostgreSQL") && val.contains("18.7"));
         }
     }
 

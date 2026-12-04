@@ -32,7 +32,7 @@ class EnumDefaultValueOrderingTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TYPE job_state_g6 AS ENUM ('created','retry','active','completed','cancelled','failed')");
         }

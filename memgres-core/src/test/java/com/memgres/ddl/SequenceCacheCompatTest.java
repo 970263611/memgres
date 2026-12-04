@@ -40,7 +40,7 @@ class SequenceCacheCompatTest {
     Connection connect() throws SQLException {
         return DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
     }
 
     // -------------------------------------------------------------------------

@@ -19,7 +19,7 @@ class ExplainFormatTest {
 
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE expl_t(id int PRIMARY KEY, note text)");
         exec("INSERT INTO expl_t VALUES (1, 'x')");

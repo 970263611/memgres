@@ -23,7 +23,7 @@ class ObservabilityDiagnosticsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -90,7 +90,7 @@ class ObservabilityDiagnosticsTest {
     void pg_locks_shows_row_lock_during_for_update_transaction() throws Exception {
         try (Connection txConn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             txConn.setAutoCommit(false);
 
             txConn.createStatement().execute(
@@ -357,7 +357,7 @@ class ObservabilityDiagnosticsTest {
             // Open an additional connection.
             try (Connection extra = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
                 extra.setAutoCommit(true);
                 // Touch something to make the connection visible.
                 extra.createStatement().executeQuery("SELECT 1").close();

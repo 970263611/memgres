@@ -52,7 +52,7 @@ class PlpgsqlResidualClosuresTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TYPE plrz_ct AS (a int, b text)");
         exec("CREATE TYPE plrz_two AS (q1 bigint, q2 bigint)");

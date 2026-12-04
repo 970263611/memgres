@@ -51,6 +51,23 @@ public final class ReplayRunner {
     }
 
     /**
+     * Opens the session, once.
+     *
+     * <p>This harness starts a fresh server per script, so it opens hundreds of sockets in a
+     * row. It used to retry a socket-level failure here, on the theory that a reset during a
+     * hundred starts said nothing about the engine. The retry hid the real defect instead: the
+     * port the server was handed could already be held on loopback by another process, so the
+     * client reached a stranger and the "transient" failure was the same failure every time.
+     * With the server holding its own loopback address (see {@code PgWireServer}), a failure
+     * here is a real one and is reported as such.</p>
+     */
+    private static Connection open(Memgres m) throws SQLException {
+        // One attempt, no retry: a refused or dropped connection here is a real defect in startup
+        // or in the wire protocol.
+        return DriverManager.getConnection(m.getJdbcUrl() + "?preferQueryMode=simple", m.getUser(), "");
+    }
+
+    /**
      * The name the reference database has, given to memgres too.
      *
      * <p>PostgreSQL names the database in several of its messages — "permission denied for
@@ -61,8 +78,7 @@ public final class ReplayRunner {
 
     private static void runOne(ReplayScript script, ReplayLedger ledger) throws Exception {
         Memgres m = Memgres.builder().port(0).defaultDatabaseName(DATABASE).build().start();
-        try (Connection c = DriverManager.getConnection(
-                m.getJdbcUrl() + "?preferQueryMode=simple", m.getUser(), m.getPassword())) {
+        try (Connection c = open(m)) {
             // A statement_timeout of a millisecond or two is a race, not an answer: whether the
             // statement finishes first depends on the machine, so both outcomes are recorded as
             // tolerable instead of flipping the gate on every run.
@@ -96,7 +112,7 @@ public final class ReplayRunner {
      */
     static Boolean statementTimeoutSetting(String sql) {
         String s = sql.trim();
-        while (s.startsWith("--")) {           // 跳过行注释，语料里常见
+        while (s.startsWith("--")) {           // skip leading line comments — common in the corpus
             int nl = s.indexOf('\n');
             if (nl < 0) return null;
             s = s.substring(nl + 1).trim();

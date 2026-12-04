@@ -27,8 +27,8 @@ class OwnershipCoercionProtocolTest {
     @BeforeAll
     static void setup() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        simpleUrl = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
-        extendedUrl = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        simpleUrl = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
+        extendedUrl = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         conn = DriverManager.getConnection(simpleUrl, "test", "test");
         stmt = conn.createStatement();
         // Set up test tables

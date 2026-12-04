@@ -473,7 +473,17 @@ public final class TypeCoercion {
         if (value == null) return null;
 
         DataType type = column.getType();
-        if (type == DataType.SERIAL || type == DataType.BIGSERIAL || type == DataType.SMALLSERIAL) return value; // handled separately
+        // A serial is an integer column with a sequence behind its default; the value a statement
+        // or a copy supplies for it is stored as that integer. Only the auto-value path (the
+        // default the column carries) draws from the sequence, and that never reaches here. Left
+        // alone, a text COPY's field arrived as a Java String and was stored as one: min/max and
+        // every index then ordered the column by text, so max() over 1..500 answered 99.
+        if (type == DataType.SERIAL || type == DataType.BIGSERIAL || type == DataType.SMALLSERIAL) {
+            DataType base = type == DataType.SERIAL ? DataType.INTEGER
+                    : type == DataType.BIGSERIAL ? DataType.BIGINT : DataType.SMALLINT;
+            if (isCorrectJavaType(value, base)) return value;
+            return coerce(value, base);
+        }
 
         // A log sequence number is text of a particular shape, so being a string is not enough
         // to be one: the check has to come before the value is taken as already stored.
@@ -919,11 +929,17 @@ public final class TypeCoercion {
         }
         if (val instanceof Boolean) return (short) (((Boolean) val) ? 1 : 0);
         String s = val.toString().trim();
-        try {
-            return Short.parseShort(s);
-        } catch (NumberFormatException e) {
+        java.math.BigInteger parsed = parseIntegerText(s);
+        if (parsed == null) {
             throw new MemgresException("invalid input syntax for type smallint: \"" + val + "\"", "22P02");
         }
+        // Compare against the bounds themselves: bitLength() rejects -32768, whose absolute
+        // value needs sixteen bits but which is the smallest value of the type.
+        if (parsed.compareTo(java.math.BigInteger.valueOf(Short.MIN_VALUE)) < 0
+                || parsed.compareTo(java.math.BigInteger.valueOf(Short.MAX_VALUE)) > 0) {
+            throw smallintOutOfRange();
+        }
+        return parsed.shortValue();
     }
 
     public static Integer toInteger(Object val) {
@@ -982,7 +998,10 @@ public final class TypeCoercion {
         if (parsed == null) {
             throw new MemgresException("invalid input syntax for type integer: \"" + val + "\"", "22P02");
         }
-        if (parsed.bitLength() >= 32) throw integerOutOfRange();
+        if (parsed.compareTo(java.math.BigInteger.valueOf(Integer.MIN_VALUE)) < 0
+                || parsed.compareTo(java.math.BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
+            throw integerOutOfRange();
+        }
         return parsed.intValue();
     }
 
@@ -1029,7 +1048,10 @@ public final class TypeCoercion {
         if (parsed == null) {
             throw new MemgresException("invalid input syntax for type bigint: \"" + val + "\"", "22P02");
         }
-        if (parsed.bitLength() >= 64) throw bigintOutOfRange();
+        if (parsed.compareTo(java.math.BigInteger.valueOf(Long.MIN_VALUE)) < 0
+                || parsed.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+            throw bigintOutOfRange();
+        }
         return parsed.longValue();
     }
 
@@ -1651,7 +1673,10 @@ public final class TypeCoercion {
             else if (kind == 'b') { radix = 2; i += 2; }
         }
         StringBuilder digits = new StringBuilder();
-        boolean lastWasDigit = false;
+        // A separator may follow a base prefix: 0b_10_0101 is the same number as
+        // 0b100101. The prefix stands where the first digit would, so a leading
+        // underscore after it is between two things the reader has seen.
+        boolean lastWasDigit = i > 0;
         for (; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '_') {
@@ -3278,7 +3303,12 @@ public final class TypeCoercion {
     private static Object toUUID(Object val) {
         if (val instanceof java.util.UUID) return val;
         if (val instanceof String) {
-            String s = (String) val;
+            String s = ((String) val).trim();
+            // PostgreSQL's uuid input accepts the brace-wrapped spelling too. Java's
+            // UUID.fromString does not, so '{...}' was refused as invalid input syntax.
+            if (s.length() >= 2 && s.charAt(0) == '{' && s.charAt(s.length() - 1) == '}') {
+                s = s.substring(1, s.length() - 1).trim();
+            }
             try { return java.util.UUID.fromString(s); } catch (IllegalArgumentException e) {
                 throw new MemgresException("invalid input syntax for type uuid: \"" + val + "\"", "22P02");
             }
@@ -3287,7 +3317,11 @@ public final class TypeCoercion {
     }
 
     private static boolean isUUID(String s) {
-        try { java.util.UUID.fromString(s); return true; } catch (Exception e) { return false; }
+        String t = s.trim();
+        if (t.length() >= 2 && t.charAt(0) == '{' && t.charAt(t.length() - 1) == '}') {
+            t = t.substring(1, t.length() - 1).trim();
+        }
+        try { java.util.UUID.fromString(t); return true; } catch (Exception e) { return false; }
     }
 
     // ---- Comparison helpers ----

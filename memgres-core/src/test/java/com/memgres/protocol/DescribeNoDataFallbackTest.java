@@ -37,10 +37,10 @@ class DescribeNoDataFallbackTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         namedStmtConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?prepareThreshold=1", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?prepareThreshold=1", memgres.getUser(), "");
         namedStmtConn.setAutoCommit(true);
         exec("CREATE TABLE dndf_results (id serial PRIMARY KEY, installation_id int, ts timestamptz, val numeric)");
         exec("INSERT INTO dndf_results (installation_id, ts, val) VALUES (1, '2025-01-15 10:00:00+01', 42)");

@@ -32,7 +32,7 @@ class PreparedParameterTypesTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TYPE pp_enum AS ENUM ('a','b')");
             st.execute("CREATE DOMAIN pp_dom AS int CHECK (VALUE > 0)");

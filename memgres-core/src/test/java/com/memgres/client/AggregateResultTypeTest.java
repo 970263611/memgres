@@ -56,7 +56,7 @@ class AggregateResultTypeTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE art_ord (id int PRIMARY KEY, cust_id int, total numeric(10,2))");
         exec("INSERT INTO art_ord VALUES (10,1,100.00),(11,1,50.50),(12,2,75.25),(13,3,10.00),(14,3,20.00)");

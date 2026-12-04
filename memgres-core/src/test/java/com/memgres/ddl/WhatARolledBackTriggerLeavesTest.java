@@ -24,7 +24,7 @@ class WhatARolledBackTriggerLeavesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TABLE zwb_t (id int, n int)");
         exec("CREATE FUNCTION zwb_set() RETURNS trigger LANGUAGE plpgsql AS $$"
                 + " BEGIN NEW.n := 99; RETURN NEW; END $$");

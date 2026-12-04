@@ -13,7 +13,7 @@ public class MemFields {
         else sql = new String(Files.readAllBytes(Paths.get(args[0])), "UTF-8");
         Memgres m = Memgres.builder().port(0).build().start();
         try (Connection c = DriverManager.getConnection(
-                m.getJdbcUrl() + Probe.QUERY_MODE, m.getUser(), m.getPassword())) {
+                m.getJdbcUrl() + Probe.QUERY_MODE, m.getUser(), "")) {
             Probe.runScript(c, sql);
         } finally {
             m.close();

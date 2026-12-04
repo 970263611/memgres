@@ -23,10 +23,10 @@ class ProtocolReExecuteTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         // DEFAULT query mode (extended protocol), which is what the verification harness uses
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Also a simple-mode connection for setup statements
-        connSimple = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+        connSimple = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         connSimple.setAutoCommit(true);
     }
     @AfterAll static void tearDown() throws Exception {

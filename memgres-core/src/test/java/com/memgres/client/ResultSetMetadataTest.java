@@ -18,7 +18,7 @@ class ResultSetMetadataTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
         conn.createStatement().execute("CREATE TABLE md_t(id int PRIMARY KEY, name text, price numeric(10,2), active boolean, created timestamp)");
         conn.createStatement().execute("INSERT INTO md_t VALUES (1, 'widget', 19.99, true, '2024-01-15 10:00:00')");

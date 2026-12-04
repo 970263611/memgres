@@ -30,7 +30,7 @@ class WindowFrameBoundsTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE wfb_t5 (x int)");
             s.execute("INSERT INTO wfb_t5 VALUES (1),(2),(3),(4),(5)");

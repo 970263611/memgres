@@ -34,7 +34,7 @@ class WindowPlacementTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE wpl_t (i int, g text, v int)");
         exec("INSERT INTO wpl_t VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',30),(5,'b',40)");

@@ -1693,10 +1693,15 @@ class SelectAggregateEvaluator {
                 if (spanned != NOT_A_SPAN) return spanned;
                 requireAggregatableNumeric("avg", arg, group);
                 BigDecimal bdSum = BigDecimal.ZERO;
+                // avg(float8) accumulates in double precision in PostgreSQL, so the rounding
+                // error of adding a million floats is part of the answer the client sees. An
+                // exact BigDecimal sum would answer 0.1 where PG answers 0.09999999999999859.
+                double dblSum = 0.0;
                 long count = 0;
                 boolean avgSawNotANumber = false;
                 boolean avgSawPosInf = false;
                 boolean avgSawNegInf = false;
+                boolean floatInput = isFloatArgument(arg, group);
                 if (fn.distinct()) {
                     DataType keyType = distinctType(arg, group);
                     Set<String> seenKeys = new HashSet<>();
@@ -1711,6 +1716,7 @@ class SelectAggregateEvaluator {
                             continue;
                         }
                         bdSum = bdSum.add(SelectExecutor.toBigDecimal(val));
+                        if (floatInput) dblSum += ((Number) val).doubleValue();
                     }
                 } else {
                     for (RowContext ctx : group) {
@@ -1724,14 +1730,15 @@ class SelectAggregateEvaluator {
                                 continue;
                             }
                             bdSum = bdSum.add(SelectExecutor.toBigDecimal(val));
+                            if (floatInput) dblSum += ((Number) val).doubleValue();
                         }
                     }
                 }
                 if (count == 0) return null;
                 Double avgSpecial = specialTotal(avgSawNotANumber, avgSawPosInf, avgSawNegInf);
                 if (avgSpecial != null) return avgSpecial;
-                if (isFloatArgument(arg, group)) {
-                    return NumericLimits.checkFloat8Total(bdSum.doubleValue()) / count;
+                if (floatInput) {
+                    return NumericLimits.checkFloat8Total(dblSum) / count;
                 }
                 BigDecimal result = bdSum.divide(BigDecimal.valueOf(count), 16, RoundingMode.HALF_UP);
                 return result;

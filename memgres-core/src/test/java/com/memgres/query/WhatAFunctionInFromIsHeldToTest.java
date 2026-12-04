@@ -29,7 +29,7 @@ class WhatAFunctionInFromIsHeldToTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TYPE zwf_c AS (a int, b text)");
         exec("CREATE TABLE zwf_t (id int, c zwf_c)");
     }

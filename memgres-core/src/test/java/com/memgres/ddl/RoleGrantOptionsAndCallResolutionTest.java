@@ -30,7 +30,7 @@ class RoleGrantOptionsAndCallResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE ROLE zrg_a");
             s.execute("CREATE ROLE zrg_b");

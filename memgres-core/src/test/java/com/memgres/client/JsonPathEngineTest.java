@@ -37,7 +37,7 @@ class JsonPathEngineTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE jpe_doc (id int, j jsonb)");
             st.execute("INSERT INTO jpe_doc VALUES"

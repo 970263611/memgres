@@ -29,7 +29,7 @@ class AggregateCatalogueResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE zz_ac0 (i int, t text, d date, iv interval)");
             st.execute("INSERT INTO zz_ac0 VALUES (1, 'x', '2020-01-01', '1 hour')");

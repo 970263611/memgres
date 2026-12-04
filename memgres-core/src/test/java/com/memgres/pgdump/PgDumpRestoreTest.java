@@ -33,7 +33,7 @@ class PgDumpRestoreTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -601,7 +601,7 @@ class PgDumpRestoreTest {
 
         // Use a fresh Memgres for this test to avoid conflicts
         try (Memgres m = Memgres.builder().port(0).build().start();
-             Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword())) {
+             Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "")) {
             c.setAutoCommit(true);
 
             List<StmtResult> results = restoreDumpWithCopy(c, rawSql);
@@ -845,7 +845,7 @@ class PgDumpRestoreTest {
 
     private static Path findFixture(String relativePath) {
         // Test resources are on classpath, but also try direct file access
-        Path p = Path.of("memgres-core", "src", "test", "resources", relativePath);
+        Path p = Path.of("postgres-cache", "src", "test", "resources", relativePath);
         if (Files.exists(p)) return p;
         p = Path.of("src", "test", "resources", relativePath);
         if (Files.exists(p)) return p;

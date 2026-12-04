@@ -98,7 +98,18 @@ final class NumericTemplate {
         int pre = d.pre;
         int post = d.post;
         if (d.multiFlag) {
-            v = v.scaleByPowerOfTen(d.multi);
+            BigDecimal scaled = v.scaleByPowerOfTen(d.multi);
+            // The V template multiplies the value by 10^n before formatting. PostgreSQL
+            // performs that multiplication in the argument's own type, so the scaled value
+            // of an int4 argument that passes the type's ceiling is an overflow, not a
+            // long number the template lays out.
+            if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+                if (scaled.compareTo(java.math.BigDecimal.valueOf(Integer.MAX_VALUE)) > 0
+                        || scaled.compareTo(java.math.BigDecimal.valueOf(Integer.MIN_VALUE)) < 0) {
+                    throw new MemgresException("integer out of range", "22003");
+                }
+            }
+            v = scaled;
             pre += d.multi;
             post = 0;
         }

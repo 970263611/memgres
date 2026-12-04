@@ -7,7 +7,7 @@ final class ReplayDb {
     private ReplayDb() {}
 
     static final String URL =
-            "jdbc:postgresql://localhost:5432/memgrestest?preferQueryMode=simple";
+            "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
 
     static Connection connect() throws SQLException {
         return DriverManager.getConnection(URL, "memgres", "memgres");
@@ -24,7 +24,7 @@ final class ReplayDb {
      */
     static void recreate() {
         try (Connection c = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:5432/postgres", "memgres", "memgres");
+                "jdbc:postgresql://127.0.0.1:5432/postgres", "memgres", "memgres");
              Statement s = c.createStatement()) {
             s.execute("DROP DATABASE IF EXISTS memgrestest WITH (FORCE)");
             s.execute("CREATE DATABASE memgrestest");

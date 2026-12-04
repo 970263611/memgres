@@ -29,7 +29,7 @@ class StoringAndConvertingValuesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE zsc (i int, d date, b boolean, t text, n numeric, c char(3),"
                     + " v varchar(3))");

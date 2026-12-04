@@ -27,7 +27,7 @@ class SystemCatalogCompletenessTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Create a schema with a realistic set of objects
         exec("CREATE SCHEMA IF NOT EXISTS cattest");

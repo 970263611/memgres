@@ -23,7 +23,7 @@ class ExtendedQueryProtocolTest {
         memgres = Memgres.builder().port(0).build().start();
         // No preferQueryMode=simple, so it uses extended query protocol by default
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
         try (Statement stmt = conn.createStatement()) {
@@ -195,7 +195,7 @@ class ExtendedQueryProtocolTest {
     void testConnectionWithoutSimpleMode() throws SQLException {
         // Create a fresh connection without preferQueryMode=simple
         try (Connection freshConn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test")) {
             try (Statement stmt = freshConn.createStatement();
                  ResultSet rs = stmt.executeQuery("SELECT 'hello' AS greeting")) {

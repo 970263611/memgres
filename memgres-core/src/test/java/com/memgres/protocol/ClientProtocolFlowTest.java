@@ -30,11 +30,11 @@ class ClientProtocolFlowTest {
 
         // Simple connection for setup
         simpleConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         simpleConn.setAutoCommit(true);
 
         // Extended protocol connection (the one under test)
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         // Get the public namespace OID

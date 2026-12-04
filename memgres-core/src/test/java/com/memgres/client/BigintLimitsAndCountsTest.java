@@ -27,7 +27,7 @@ class BigintLimitsAndCountsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE fes_t (n bigint, m int, sm smallint, nu numeric, d float8, s text)");
         exec("INSERT INTO fes_t VALUES (4, 4, 4, 4, 4, 'abcde')");

@@ -26,7 +26,7 @@ class WhichRowsALateralRunsForTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TABLE zxh_d (id int, x xml)");
         exec("INSERT INTO zxh_d VALUES"
                 + " (1,'<root><row><a>1</a></row><row><a>2</a></row></root>'),"

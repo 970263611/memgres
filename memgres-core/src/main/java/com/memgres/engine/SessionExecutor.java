@@ -3174,10 +3174,11 @@ class SessionExecutor {
             return seen;
         }
         if (!isAstNodeClass(node.getClass())) return 0;
-        for (java.lang.reflect.Field field : node.getClass().getDeclaredFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+        // Reuse AstWalk's per-type field cache instead of allocating a fresh Field[]
+        // and re-running setAccessible for every node on every traversal. The cache already
+        // filters static fields and leaf-typed (primitive/String) fields.
+        for (java.lang.reflect.Field field : AstWalk.childFields(node.getClass())) {
             try {
-                field.setAccessible(true);
                 seen += countParamWrites(field.get(node), index);
             } catch (Exception e) { /* inaccessible: treat as leaf */ }
         }
@@ -3266,10 +3267,11 @@ class SessionExecutor {
             return;
         }
         if (!isAstNodeClass(node.getClass())) return;
-        for (java.lang.reflect.Field field : node.getClass().getDeclaredFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+        // Reuse AstWalk's per-type field cache instead of allocating a fresh Field[]
+        // and re-running setAccessible for every node on every traversal. The cache already
+        // filters static fields and leaf-typed (primitive/String) fields.
+        for (java.lang.reflect.Field field : AstWalk.childFields(node.getClass())) {
             try {
-                field.setAccessible(true);
                 collectComparedParamTypes(field.get(node), inScope, found);
             } catch (Exception e) { /* inaccessible: treat as leaf */ }
         }
@@ -3319,10 +3321,11 @@ class SessionExecutor {
             return;
         }
         if (!isAstNodeClass(node.getClass())) return;
-        for (java.lang.reflect.Field field : node.getClass().getDeclaredFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+        // Reuse AstWalk's per-type field cache instead of allocating a fresh Field[]
+        // and re-running setAccessible for every node on every traversal. The cache already
+        // filters static fields and leaf-typed (primitive/String) fields.
+        for (java.lang.reflect.Field field : AstWalk.childFields(node.getClass())) {
             try {
-                field.setAccessible(true);
                 collectParamCastTypes(field.get(node), found);
             } catch (Exception e) { /* inaccessible: treat as leaf */ }
         }
@@ -3340,10 +3343,11 @@ class SessionExecutor {
             return;
         }
         if (!isAstNodeClass(node.getClass())) return;
-        for (java.lang.reflect.Field field : node.getClass().getDeclaredFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+        // Reuse AstWalk's per-type field cache instead of allocating a fresh Field[]
+        // and re-running setAccessible for every node on every traversal. The cache already
+        // filters static fields and leaf-typed (primitive/String) fields.
+        for (java.lang.reflect.Field field : AstWalk.childFields(node.getClass())) {
             try {
-                field.setAccessible(true);
                 collectParamIndexes(field.get(node), found);
             } catch (Exception e) { /* inaccessible: treat as leaf */ }
         }

@@ -34,7 +34,7 @@ class TheServerFoldsCaseItsOwnWayTest {
         Locale.setDefault(new Locale("tr", "TR"));
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
     }
 
     @AfterAll

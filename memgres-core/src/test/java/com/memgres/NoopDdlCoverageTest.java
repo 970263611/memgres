@@ -21,7 +21,7 @@ class NoopDdlCoverageTest {
     @BeforeAll
     static void setup() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        String url = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        String url = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         conn = DriverManager.getConnection(url, "test", "test");
         stmt = conn.createStatement();
         // The objects the ALTER and IMPORT tests below name. PostgreSQL refuses every one of

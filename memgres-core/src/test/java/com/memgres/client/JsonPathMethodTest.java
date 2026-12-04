@@ -32,7 +32,7 @@ class JsonPathMethodTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE jpm_t (id int, doc jsonb, j json)");
         exec("INSERT INTO jpm_t VALUES (1, '{\"a\":1,\"b\":2}', '{\"a\":1}'), "

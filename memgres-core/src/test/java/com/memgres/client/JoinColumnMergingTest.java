@@ -56,7 +56,7 @@ class JoinColumnMergingTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE jcm_a (id int, av text)");
         exec("CREATE TABLE jcm_b (id int, bv text)");

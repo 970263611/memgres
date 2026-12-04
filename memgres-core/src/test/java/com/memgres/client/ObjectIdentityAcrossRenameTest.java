@@ -40,9 +40,9 @@ class ObjectIdentityAcrossRenameTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
-        other = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
-        third = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
+        other = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
+        third = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     @AfterAll

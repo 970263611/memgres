@@ -27,7 +27,7 @@ class RealWorldPatternTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
     }
@@ -591,7 +591,7 @@ class RealWorldPatternTest {
         // Create a separate Memgres instance for this test to keep it isolated
         try (Memgres migrationMemgres = Memgres.builder().port(0).build().start()) {
             try (Connection migConn = DriverManager.getConnection(
-                    "jdbc:postgresql://localhost:" + migrationMemgres.getPort() + "/test",
+                    "jdbc:postgresql://127.0.0.1:" + migrationMemgres.getPort() + "/test",
                     "test", "test")) {
 
                 // Load the migration SQL from classpath

@@ -17,7 +17,7 @@ class ClientConnectionTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         // Use default mode (extended protocol) to match typical database clients
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
     @AfterAll static void tearDown() throws Exception { if (conn != null) conn.close(); if (memgres != null) memgres.close(); }
@@ -39,7 +39,7 @@ class ClientConnectionTest {
     // Also test via simple query mode
     @Test void set_application_name_empty_simple_mode() throws SQLException {
         try (Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             try (Statement s = c.createStatement()) {
                 s.execute("SET application_name = ''");
             }

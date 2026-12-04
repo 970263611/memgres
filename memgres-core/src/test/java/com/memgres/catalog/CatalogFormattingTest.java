@@ -24,7 +24,7 @@ class CatalogFormattingTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE SCHEMA IF NOT EXISTS cfmt");
         exec("SET search_path TO cfmt, public, pg_catalog");

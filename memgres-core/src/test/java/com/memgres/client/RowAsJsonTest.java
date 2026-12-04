@@ -27,7 +27,7 @@ class RowAsJsonTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TYPE rj_comp AS (a int, b text)");
             st.execute("CREATE TABLE rj_t (id int, name text, c char(5), arr int[], "

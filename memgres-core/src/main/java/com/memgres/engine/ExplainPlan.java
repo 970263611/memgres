@@ -43,6 +43,9 @@ final class ExplainPlan {
 
     String nodeType() { return nodeType; }
 
+    /** The key/value details printed under this node, in the order they were set. */
+    java.util.List<String[]> details() { return details; }
+
     ExplainPlan on(String relation, String aliasName) {
         this.relationName = relation;
         this.alias = aliasName;

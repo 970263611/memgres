@@ -37,7 +37,7 @@ class ErrorPrecedenceTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("DROP TABLE IF EXISTS ept_t CASCADE");
         exec("CREATE TABLE ept_t (id int PRIMARY KEY, v int, txt text, b boolean)");

@@ -51,7 +51,15 @@ public class Table {
      * name instead, the whole book became unreachable the moment the name changed, and the book a
      * dropped relation left behind stayed for as long as the server ran.
      */
-    private final Map<Object[], long[]> rowMeta = new java.util.IdentityHashMap<>();
+    /**
+     * System-column metadata per tuple, keyed by row identity (not value equality: two rows
+     * holding identical values are still distinct tuples with distinct xmin/ctid). DML from
+     * several connections writes this map concurrently, and an unsynchronized IdentityHashMap
+     * can lose entries or spin during resize. Wrapping it makes each get/put/remove safe; the
+     * long[] values are written in place only under the table's write lock by the caller.
+     */
+    private final Map<Object[], long[]> rowMeta =
+            java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
     private final List<StoredConstraint> constraints = new CopyOnWriteArrayList<>();
     /**
      * The name a column's NOT NULL constraint answers to, keyed by column. Every NOT NULL column

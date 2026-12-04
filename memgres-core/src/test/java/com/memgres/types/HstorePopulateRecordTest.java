@@ -20,7 +20,7 @@ class HstorePopulateRecordTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE EXTENSION IF NOT EXISTS hstore");
         exec("CREATE TYPE test_pop AS (a int, b text, c boolean)");

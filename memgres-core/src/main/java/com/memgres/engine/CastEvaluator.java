@@ -6,6 +6,8 @@ import com.memgres.engine.parser.ast.*;
 import com.memgres.engine.util.Strs;
 
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles type casting (::type, CAST(x AS type)).
@@ -13,6 +15,8 @@ import java.util.*;
  */
 class CastEvaluator {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(CastEvaluator.class);
     /**
      * What a value that is neither a scalar nor a string is called in a cast rejection: a row is a
      * {@code record}, and a collection of rows a {@code record[]}, which is what the ordering
@@ -951,7 +955,7 @@ class CastEvaluator {
                         try {
                             java.time.ZoneId zone = java.time.ZoneId.of(tz);
                             odt = odt.atZoneSameInstant(zone).toOffsetDateTime();
-                        } catch (Exception ignored) {}
+                        } catch (Exception ignored) { LOG.debug("timestamptz formatting: unknown zone '{}' kept as-is", tz, ignored); }
                     }
                     // Written the way PostgreSQL writes a timestamptz: the era named where
                     // there is one, and the displacement as far as it has anything to say.
@@ -1534,7 +1538,8 @@ class CastEvaluator {
                 if (val instanceof Number) {
                     Number numVal = (Number) val;
                     int targetOid = numVal.intValue();
-                    // OID 0 是 InvalidOid，PostgreSQL 一律显示 "-"，域约束的 conrelid 就是它。
+                    // OID 0 is InvalidOid, which PostgreSQL always prints as "-"; the
+                    // conrelid of a domain constraint is exactly such a row.
                     if (targetOid == 0) return new RegclassValue(0, "-");
                     // Resolve OID to name by scanning the oidMap
                     for (Map.Entry<String, Integer> entry : executor.systemCatalog.getOidMap().entrySet()) {
@@ -2103,12 +2108,13 @@ class CastEvaluator {
      * Input can be "schema.table" or just "table".
      */
     private String formatRegclassDisplay(String qualifiedName) {
-        // OID 0（InvalidOid）打印为不带引号的 "-"：regclass 转文本时同样要走这条，
-        // 否则 pg_constraint 的域约束行会在输出里变成带引号的 "-"。
+        // OID 0 (InvalidOid) prints as a bare, unquoted "-": the text cast of a regclass
+        // goes through here too, and skipping it would turn the domain-constraint rows of
+        // pg_constraint into a quoted "-" in the output.
         if ("-".equals(qualifiedName)) return qualifiedName;
         // An all-digit regclass is an OID rather than an identifier, and prints bare --
-        // except OID zero, which PostgreSQL prints as "-" (InvalidOid), the way pg_constraint
-        // 的域约束行 conrelid=0 在 pg_constraint 列表里显示的那样。
+        // except OID zero, which PostgreSQL prints as "-" (InvalidOid), the way the
+        // conrelid=0 rows of pg_constraint's domain constraints show in that catalogue.
         if (qualifiedName.matches("\\d+")) return qualifiedName.equals("0") ? "-" : qualifiedName;
         if (!qualifiedName.contains(".")) return quoteIdentIfNeeded(qualifiedName);
         int dotIdx = qualifiedName.indexOf('.');

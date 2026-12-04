@@ -35,9 +35,9 @@ class ArrayAggResultTypeTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         String base = memgres.getJdbcUrl();
-        textConn = DriverManager.getConnection(base + "?binaryTransfer=false", memgres.getUser(), memgres.getPassword());
+        textConn = DriverManager.getConnection(base + "?binaryTransfer=false", memgres.getUser(), "");
         textConn.setAutoCommit(true);
-        binaryConn = DriverManager.getConnection(base + "?binaryTransfer=true&prepareThreshold=1", memgres.getUser(), memgres.getPassword());
+        binaryConn = DriverManager.getConnection(base + "?binaryTransfer=true&prepareThreshold=1", memgres.getUser(), "");
         binaryConn.setAutoCommit(true);
         try (Statement s = textConn.createStatement()) {
             s.execute("CREATE TABLE aart_prov (battery_set_id int, provider_id text)");

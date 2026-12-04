@@ -24,11 +24,11 @@ class Round36dSetupDivergenceTest {
         memgres = Memgres.builder().port(0).build().start();
         simpleConn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         simpleConn.setAutoCommit(true);
         extendedConn = DriverManager.getConnection(
                 memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         extendedConn.setAutoCommit(true);
     }
 

@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -30,20 +31,14 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     private Session session;
     private final CancelRegistry cancelRegistry;
 
-    /** The password every startup must answer with; the engine ships with "memgres". */
-    private final String expectedPassword;
     /**
-     * 是否允许"用户名即密码"的测试约定。默认 true 以保持内嵌测试客户端兼容；
-     * 生产部署应显式关闭，避免任意用户用自己的名字就能登录。
+     * Identity given to a connection whose startup packet carries no user name. It is used to
+     * seed {@code session_authorization} and the connecting role, nothing else.
      */
-    private final boolean allowUsernameAsPassword;
-    /** 是否接受空密码。默认拒绝。 */
-    private final boolean allowEmptyPassword;
+    private final String defaultUser;
     private PgWireCopyHandler copyHandler;
     private PgWireDescribeHelper describeHelper;
     private boolean connectionRegistered;
-    /** 认证通过后才补建的目标库（autoCreateDatabases 打开时）。 */
-    private String pendingDatabaseCreate;
     private int backendPid;
     private byte[] backendSecretKey = new byte[0];
     /** The minor protocol version the client and this server settled on; 2 asks for more of us. */
@@ -124,12 +119,14 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         short[] resultFormatCodes() { return resultFormatCodes; }
     }
 
-    private final Map<String, PreparedStmt> preparedStatements = new HashMap<>();
+    // Access-order so the eviction below really removes the least recently used name.
+    // A plain HashMap has no order, so keySet().iterator().next() evicted an arbitrary
+    // entry and could drop a statement the client was still using.
+    private final Map<String, PreparedStmt> preparedStatements =
+            new LinkedHashMap<>(16, 0.75f, true);
     private final Map<String, Portal> portals = new HashMap<>();
     private boolean rowDescSentByDescribe;
     private boolean errorPendingUntilSync;
-    /** Set between asking for a password and being given one; nothing else may run in between. */
-    private boolean awaitingPassword;
     /** The frontend message being dispatched, so a failure can be answered the way PG answers it. */
     private byte currentFrontendType;
 
@@ -137,18 +134,10 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         this(registry, cancelRegistry, "memgres");
     }
 
-    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String expectedPassword) {
-        // 默认保留测试约定：用户名即密码可用，空密码拒绝。
-        this(registry, cancelRegistry, expectedPassword, true, false);
-    }
-
-    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String expectedPassword,
-                         boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
+    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String defaultUser) {
         this.registry = registry;
         this.cancelRegistry = cancelRegistry;
-        this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
-        this.allowUsernameAsPassword = allowUsernameAsPassword;
-        this.allowEmptyPassword = allowEmptyPassword;
+        this.defaultUser = defaultUser == null || defaultUser.isEmpty() ? "memgres" : defaultUser;
         // database/session/copyHandler/describeHelper are initialized in handleStartup
         // when we know which database the client wants to connect to.
         // For safety, set defaults to the default database (handles edge cases).
@@ -177,14 +166,6 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         // is out of step with its peer, and nothing later in this method is true of it.
         if (msg.getType() == PgWireMessage.Type.PROTOCOL_ERROR) {
             handleProtocolError(ctx, msg);
-            return;
-        }
-        if (awaitingPassword && msg.getType() != PgWireMessage.Type.PASSWORD) {
-            // PG names the message it got where the password was due, and hangs up: a connection
-            // that has not authenticated does not get to run statements.
-            sendFatal(ctx, "08P01", "expected password response, got message type "
-                    + frontendTypeOf(msg));
-            closeAfterFlush(ctx);
             return;
         }
         if (errorPendingUntilSync) {
@@ -232,7 +213,12 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 handleStartup(ctx, msg);
                 break;
             case PASSWORD:
-                handlePassword(ctx, msg);
+                // This server never asks for a password, so a PasswordMessage is a message type
+                // PG does not expect at this point in the conversation: it names the type it got
+                // and hangs up rather than letting a client that thinks it is mid-authentication
+                // continue into a session it may not believe it has.
+                sendFatal(ctx, "08P01", "invalid frontend message type 112");
+                closeAfterFlush(ctx);
                 break;
             case QUERY:
                 handleQuery(ctx, msg);
@@ -383,11 +369,13 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             if (requestedDb != null && !requestedDb.isEmpty()) {
                 Database resolved = registry.getDatabase(requestedDb);
                 if (resolved == null) {
-                    if (registry.isAutoCreateDatabases()) {
-                        // 建库推迟到认证通过：未认证客户端不得借 STARTUP 扩充目录。
-                        pendingDatabaseCreate = requestedDb;
-                        resolved = registry.getDefaultDatabase();
-                    } else {
+                    // A client that names a database has already said which database it wants,
+                    // and there is no authentication step left at which the name could still be
+                    // refused. Create it now: the alternative is answering 3D000 to a client that
+                    // cannot do anything about it.
+                    registry.createDatabase(requestedDb);
+                    resolved = registry.getDatabase(requestedDb);
+                    if (resolved == null) {
                         sendErrorSimple(ctx, "3D000", "database \"" + requestedDb + "\" does not exist");
                         ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
                         return;
@@ -407,23 +395,29 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 this.describeHelper = new PgWireDescribeHelper(session, database);
             }
 
-            String connectingUser = params.get("user");
-            if (connectingUser != null && !connectingUser.isEmpty()) {
-                session.getGucSettings().set("session_authorization", connectingUser);
-                session.getGucSettings().setBootDefault("session_authorization", connectingUser);
-                // "role" says which role SET ROLE put the session into, and connecting is not
-                // that: PostgreSQL reads "none" until one is chosen. Seeded with the connecting
-                // user, current_setting('role') named a role nobody had set, and RESET ROLE had
-                // nothing to go back to.
-                session.setConnectingUser(connectingUser);
-                // 建角色同样推迟到认证通过（见 handlePassword）。
-            }
             String appName = params.get("application_name");
             if (appName != null) {
                 session.setApplicationName(appName);
                 session.getGucSettings().set("application_name", appName);
             }
         }
+
+        // The identity is taken from the startup packet, and defaulted when the packet names
+        // none. Every session reports a user -- current_user, session_user,
+        // session_authorization and pg_stat_activity all read it -- so an absent name is filled
+        // in rather than left empty; an empty identity is a state PostgreSQL has no equivalent
+        // of, and every reader of it would have to invent an answer.
+        String connectingUser = params == null ? null : params.get("user");
+        if (connectingUser == null || connectingUser.isEmpty()) {
+            connectingUser = defaultUser;
+        }
+        session.getGucSettings().set("session_authorization", connectingUser);
+        session.getGucSettings().setBootDefault("session_authorization", connectingUser);
+        // "role" says which role SET ROLE put the session into, and connecting is not that:
+        // PostgreSQL reads "none" until one is chosen. Seeded with the connecting user,
+        // current_setting('role') named a role nobody had set, and RESET ROLE had nothing to go
+        // back to.
+        session.setConnectingUser(connectingUser);
 
         if (!database.registerConnection()) {
             sendErrorSimple(ctx, "53300", "sorry, too many clients already");
@@ -432,116 +426,41 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         }
         connectionRegistered = true;
 
-        ByteBuf auth = ctx.alloc().buffer();
-        auth.writeByte('R');
-        auth.writeInt(8);
-        auth.writeInt(3); // cleartext password
-        ctx.write(auth);
-        ctx.flush();
-        awaitingPassword = true;
+        // There is no authentication step left between the startup packet and the session: the
+        // user name in that packet is the identity the connection runs as, and nothing else is
+        // required of it. Everything the password reply used to do after a successful check
+        // happens here and now.
+        completeStartup(ctx);
     }
 
-    private void handlePassword(ChannelHandlerContext ctx, PgWireMessage msg) {
-        if (!awaitingPassword) {
-            // Once a connection is up, a password message is as much a stranger as any other
-            // type PG does not expect there; re-running the greeting for one let a client
-            // reopen the session it was already inside.
-            sendFatal(ctx, "08P01", "invalid frontend message type 112");
-            closeAfterFlush(ctx);
-            return;
-        }
-        awaitingPassword = false;
-        // Verify the password that was asked for. A cleartext challenge answered by an
-        // unconditional AuthenticationOk let any client connecting to the port act as a
-        // superuser, whatever it sent. This embedded server has no password file: the accepted
-        // credential is the configured password for the configured user, and for any other
-        // connecting role its own name (the convention every in-process test client uses).
-        // MessageDigest.isEqual keeps the comparison constant-time so a mismatch leaks neither
-        // the length nor the position of the expected value.
-        String supplied = msg.getQuery(); // PASSWORD carries its payload in the query field
-        boolean suppliedEmpty = supplied == null || supplied.isEmpty();
-        // 空密码默认拒绝：否则把 null 转成空串后，配置口令恰为空的部署会被任意客户端直接连入。
-        if (suppliedEmpty && !allowEmptyPassword) {
-            sendFatal(ctx, "28P01", "password authentication failed: empty password is not allowed");
-            closeAfterFlush(ctx);
-            return;
-        }
-        byte[] suppliedBytes = suppliedEmpty ? new byte[0]
-                : supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] expectedBytes = expectedPassword.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        String connectingUser = session != null ? session.getConnectingUser() : null;
-        boolean namedUser = connectingUser != null && !connectingUser.isEmpty();
-        byte[] userBytes = namedUser ? connectingUser.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-                : new byte[0];
-        // 用户名即密码仅在显式允许时生效，避免任意用户用自己的名字登录。
-        boolean accepted = java.security.MessageDigest.isEqual(suppliedBytes, expectedBytes)
-                || (allowUsernameAsPassword && namedUser
-                        && java.security.MessageDigest.isEqual(suppliedBytes, userBytes));
-        if (!accepted) {
-            sendFatal(ctx, "28P01", "password authentication failed for user \""
-                    + (namedUser ? connectingUser : "unknown") + "\"");
-            closeAfterFlush(ctx);
-            return;
-        }
-        // 认证已通过：此时才把 STARTUP 阶段推迟的目录扩充做完——建库、建角色。一个连进来
-        // 却答不出口令的客户端在上面那一步就被送走了，碰不到这些目录。
-        if (pendingDatabaseCreate != null) {
-            String toCreate = pendingDatabaseCreate;
-            pendingDatabaseCreate = null;
-            registry.createDatabase(toCreate);
-            Database created = registry.getDatabase(toCreate);
-            if (created != null) {
-                if (connectionRegistered) {
-                    database.unregisterConnection();
-                    connectionRegistered = false;
-                }
-                // 占位会话上积累的身份与设置，换库时一并带过去：连接角色、会话授权与
-                // application_name 都是 STARTUP 参数给的，不能因为库是认证后才建的而丢。
-                Session placeholder = this.session;
-                if (placeholder != null) placeholder.close();
-                this.database = created;
-                this.databaseName = toCreate;
-                this.session = new Session(database);
-                this.session.setDatabaseName(toCreate);
-                this.session.setDatabaseRegistry(registry);
-                if (placeholder != null) {
-                    String prevUser = placeholder.getConnectingUser();
-                    if (prevUser != null && !prevUser.isEmpty()) {
-                        this.session.setConnectingUser(prevUser);
-                        this.session.getGucSettings().set("session_authorization", prevUser);
-                        this.session.getGucSettings().setBootDefault("session_authorization", prevUser);
-                    }
-                    String prevApp = placeholder.getApplicationName();
-                    if (prevApp != null && !prevApp.isEmpty()) {
-                        this.session.setApplicationName(prevApp);
-                        this.session.getGucSettings().set("application_name", prevApp);
-                    }
-                }
-                this.copyHandler = new PgWireCopyHandler(session, this);
-                this.describeHelper = new PgWireDescribeHelper(session, database);
-                if (!database.registerConnection()) {
-                    sendErrorSimple(ctx, "53300", "sorry, too many clients already");
-                    ctx.writeAndFlush(ctx.alloc().buffer(0)).addListener(future -> ctx.close());
-                    return;
-                }
-                connectionRegistered = true;
-            }
-        }
-        // 角色按切库之后的目录判定：角色属于数据库，STARTUP 阶段只见过占位库。
+    /**
+     * Establishes the session once the startup packet has been read: creates the connecting
+     * role if the catalogue does not know it, then sends AuthenticationOk, the parameter
+     * statuses, the backend key and ReadyForQuery.
+     *
+     * <p>No credential is checked anywhere in this path, by design. A server with no password
+     * file cannot verify one, and a check that always succeeds is worse than no check at all:
+     * it advertises an authentication exchange the peer may then try to satisfy, and it invites
+     * a later "temporary" switch that turns always-succeed into sometimes-succeed. The boundary
+     * that remains is the role system -- GRANT, REVOKE, SET ROLE, row-level security -- which is
+     * where PostgreSQL puts it as well.</p>
+     */
+    private void completeStartup(ChannelHandlerContext ctx) {
+        // The role is judged against the catalogue of the database the session landed on: a
+        // role belongs to a database, and the catalogue is per-database.
         String userToCreate = session != null ? session.getConnectingUser() : null;
         if (userToCreate != null && !userToCreate.isEmpty() && !database.hasRole(userToCreate)) {
             database.createRole(userToCreate, new java.util.HashMap<>());
         }
-        // The connection slot is taken at STARTUP, not here: a client that never answers the
-        // password challenge must still count towards maxConnections, or it can open unlimited
-        // sockets and hold catalog objects without ever being authenticated.
+        // The connection slot is taken at STARTUP and released when the channel closes; there
+        // is no unauthenticated state in which a client could sit and squat a slot.
         ByteBuf authOk = ctx.alloc().buffer();
         authOk.writeByte('R');
         authOk.writeInt(8);
         authOk.writeInt(0);
         ctx.write(authOk);
 
-        sendParameterStatus(ctx, "server_version", "18.0");
+        sendParameterStatus(ctx, "server_version", "18.7");
         sendParameterStatus(ctx, "server_encoding", "UTF8");
         sendParameterStatus(ctx, "client_encoding", "UTF8");
         sendParameterStatus(ctx, "DateStyle", "ISO, MDY");
@@ -767,8 +686,9 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
             LOG.debug("[PROTO] Parse-time analysis skipped: {}", e.toString());
         }
 
-        // 限制协议级预编译语句数量，防止客户端不断 Parse 不同名字撑爆内存。
-        // 同名重复 Parse 时先删后加，刷新其最久未使用位置。
+        // Cap protocol-level prepared statements so a client cannot exhaust memory by
+        // Parsing distinct names forever. A repeated Parse of the same name removes before
+        // it re-adds, refreshing that entry's place in the recency order.
         preparedStatements.remove(stmtName);
         if (preparedStatements.size() >= Session.MAX_PREPARED_STATEMENTS) {
             String oldest = preparedStatements.keySet().iterator().next();

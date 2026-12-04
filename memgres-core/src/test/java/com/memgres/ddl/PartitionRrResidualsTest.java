@@ -38,7 +38,7 @@ class PartitionRrResidualsTest {
     private Connection conn(int isolation) throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(false);
         c.setTransactionIsolation(isolation);
         return c;
@@ -47,7 +47,7 @@ class PartitionRrResidualsTest {
     private Connection autoConn() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

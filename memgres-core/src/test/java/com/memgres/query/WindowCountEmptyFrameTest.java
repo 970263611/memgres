@@ -20,7 +20,7 @@ class WindowCountEmptyFrameTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
     }
 
     @Test void count_empty_frame_is_zero() throws Exception {

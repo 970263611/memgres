@@ -60,7 +60,7 @@ class CteCorrectionRoundTwoTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE ctn_edge (a int, b int)");
         exec("INSERT INTO ctn_edge VALUES (1,2),(2,3),(3,1),(3,4)");

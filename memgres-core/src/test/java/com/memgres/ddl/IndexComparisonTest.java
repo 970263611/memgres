@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class IndexComparisonTest {
 
-    static final String PG_URL = "jdbc:postgresql://localhost:5432/memgrestest?preferQueryMode=simple";
+    static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
     static final String PG_USER = "memgres";
     static final String PG_PASS = "memgres";
 
@@ -30,7 +30,7 @@ class IndexComparisonTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        mgConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        mgConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         mgConn.setAutoCommit(true);
 
         try {

@@ -14,7 +14,7 @@ public class ClientQueryDiagnosticTest {
         Memgres.logAllStatements = false;
         Memgres m = Memgres.builder().port(0).build().start();
         // Extended query mode (JDBC default)
-        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword());
+        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "");
 
         int pass = 0, fail = 0;
 

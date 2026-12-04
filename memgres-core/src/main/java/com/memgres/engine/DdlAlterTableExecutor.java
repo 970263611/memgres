@@ -3,6 +3,8 @@ package com.memgres.engine;
 import com.memgres.engine.parser.ast.*;
 
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles ALTER TABLE execution.
@@ -10,6 +12,8 @@ import java.util.*;
  */
 class DdlAlterTableExecutor {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(DdlAlterTableExecutor.class);
     /**
      * A VIRTUAL generated column is computed on read and never stored, so there is nothing for an
      * index to hold: PostgreSQL refuses a primary key or a unique constraint over one. The column
@@ -1141,7 +1145,7 @@ class DdlAlterTableExecutor {
                         table.getColumns());
             } catch (MemgresException me) {
                 throw me;
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { LOG.debug("alter table: UDF/validation probe skipped, expression not fully parsed", ignored); }
         }
 
         // DEFAULT NULL fills the existing rows with nothing, so it leaves the column exactly as
@@ -1253,7 +1257,7 @@ class DdlAlterTableExecutor {
                 // CONSTRAINT: a default the column's own CHECK cannot evaluate is not a definition
                 // PostgreSQL would store.
                 throw me;
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { LOG.debug("alter column: UDF/validation probe skipped, expression not fully parsed", ignored); }
         }
 
         // Nothing of the column's own to fill with, so the domain's default is what the rows get.

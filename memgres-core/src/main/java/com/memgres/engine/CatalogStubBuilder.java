@@ -9,6 +9,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static com.memgres.engine.CatalogHelper.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Builds pg_catalog view, stats-stub, timezone, text-search, and
@@ -17,6 +19,8 @@ import static com.memgres.engine.CatalogHelper.*;
  */
 class CatalogStubBuilder {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(CatalogStubBuilder.class);
     /** PG-compatible timestamptz format: "2024-01-15 10:30:00.123456+00" (no 'T', short offset). */
     private static final DateTimeFormatter PG_TIMESTAMPTZ_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSSSSxxx");
@@ -207,8 +211,10 @@ class CatalogStubBuilder {
                             indexCols, database.getIndexColumnOptions(indexKey)),
                     database.getIndexIncludeColumns(indexKey),
                     database.isIndexNullsNotDistinct(indexKey),
-                    // pg_indexes.indexdef 在 PostgreSQL 里就是 pg_get_indexdef 的输出，
-                    // 谓词里的类型 cast 与函数名同样按查询会话的 search_path 可见性拼写。
+                    // pg_indexes.indexdef in PostgreSQL is simply the output of
+                    // pg_get_indexdef, so the type casts and function names in the
+                    // predicate are spelled the way the querying session's search_path
+                    // makes them visible, exactly as pg_get_indexdef does.
                     CatalogMetadataFunctions.qualifyExprForPath(database, session,
                             CatalogHelper.deparseIndexPredicate(database, storedTableQualified,
                                     database.getIndexWhereClause(indexKey))));
@@ -1048,7 +1054,7 @@ class CatalogStubBuilder {
                 boolean isDst = zid.getRules().isDaylightSavings(now);
                 table.insertRow(new Object[]{tz, PgTimeZones.catalogAbbreviationOf(tz, now),
                         new PgInterval(0, 0, offset.getTotalSeconds() * 1_000_000L), isDst});
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { LOG.debug("pg_timezone_names: skipped unresolvable zone entry", ignored); }
         }
         return table;
     }
@@ -2904,7 +2910,7 @@ class CatalogStubBuilder {
         // Populate from large object store — each LO is split into 2048-byte pages
         for (Long loid : database.getLargeObjectStore().getOids()) {
             byte[] data = null;
-            try { data = database.getLargeObjectStore().loGet(loid); } catch (Exception ignored) {}
+            try { data = database.getLargeObjectStore().loGet(loid); } catch (Exception ignored) { LOG.debug("pg_largeobject: loGet({}) failed, emitting empty page", loid, ignored); }
             if (data == null || data.length == 0) {
                 // Even empty LOs have at least one page
                 table.insertRow(new Object[]{ loid.intValue(), 0, new byte[0] });

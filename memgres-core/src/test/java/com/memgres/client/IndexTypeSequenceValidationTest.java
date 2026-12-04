@@ -24,7 +24,7 @@ class IndexTypeSequenceValidationTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE itsv_t (x int, y text, z int, arr int[], jb jsonb, p point)");
         exec("INSERT INTO itsv_t VALUES (1,'a',1),(2,'b',2)");

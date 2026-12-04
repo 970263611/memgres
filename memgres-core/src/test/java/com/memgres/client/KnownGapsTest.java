@@ -32,7 +32,7 @@ class KnownGapsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("DROP TABLE IF EXISTS kgt_u CASCADE");
         exec("DROP TABLE IF EXISTS kgt_t CASCADE");

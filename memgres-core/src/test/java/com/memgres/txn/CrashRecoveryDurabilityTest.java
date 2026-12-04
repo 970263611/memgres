@@ -21,7 +21,7 @@ class CrashRecoveryDurabilityTest {
 
     Connection newConn() throws SQLException {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

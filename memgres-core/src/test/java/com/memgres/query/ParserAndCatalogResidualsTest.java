@@ -34,7 +34,7 @@ class ParserAndCatalogResidualsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE pcr_w (id int PRIMARY KEY, g int, v int)");
         exec("INSERT INTO pcr_w VALUES (1,1,10),(2,1,20),(3,2,30)");

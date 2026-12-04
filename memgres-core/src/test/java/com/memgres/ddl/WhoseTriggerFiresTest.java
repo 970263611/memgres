@@ -24,7 +24,7 @@ class WhoseTriggerFiresTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE SCHEMA zwg_s");
         exec("CREATE TABLE zwg_log (m text)");
         exec("CREATE TABLE zwg_s.zwg_t (a int)");

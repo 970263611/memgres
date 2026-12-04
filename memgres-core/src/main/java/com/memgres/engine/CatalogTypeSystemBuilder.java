@@ -5,6 +5,8 @@ import com.memgres.engine.util.Cols;
 import java.util.*;
 
 import static com.memgres.engine.CatalogHelper.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Builds pg_catalog virtual tables related to the type system, casting,
@@ -13,6 +15,8 @@ import static com.memgres.engine.CatalogHelper.*;
  */
 class CatalogTypeSystemBuilder {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(CatalogTypeSystemBuilder.class);
     final Database database;
     final OidSupplier oids;
 
@@ -535,7 +539,7 @@ class CatalogTypeSystemBuilder {
         try {
             DataType dt = DataType.fromPgName(typeName);
             if (dt != null) return dt.getOid();
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { LOG.debug("oid lookup: fromPgName({}) failed, falling back to namespace mapping", typeName, ignored); }
         String key = TypeNamespace.oidKeyFor(database, typeName);
         return oids.oid(key != null ? key : TypeNamespace.oidKey(null, typeName));
     }

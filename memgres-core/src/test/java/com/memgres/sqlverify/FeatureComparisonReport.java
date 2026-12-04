@@ -43,7 +43,7 @@ import java.util.stream.Collectors;
 public class FeatureComparisonReport {
 
     // PG defaults — overridable via system properties
-    private static final String PG_URL  = System.getProperty("pg.url",  "jdbc:postgresql://localhost:5432/memgrestest");
+    private static final String PG_URL  = System.getProperty("pg.url",  "jdbc:postgresql://127.0.0.1:5432/memgrestest");
     private static final String PG_USER = System.getProperty("pg.user", "memgres");
     private static final String PG_PASS = System.getProperty("pg.pass", "memgres");
 
@@ -61,7 +61,7 @@ public class FeatureComparisonReport {
 
         // --- Start engines ---
         Memgres memgres = Memgres.builder().port(0).build().start();
-        String memUrl = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        String memUrl = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         String memUser = "test", memPass = "test";
         Connection[] memConnHolder = new Connection[1];
         memConnHolder[0] = DriverManager.getConnection(memUrl, memUser, memPass);

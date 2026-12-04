@@ -22,7 +22,7 @@ class IdentifierResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE irt_t (a int, b text)");
         exec("INSERT INTO irt_t VALUES (1, 'x'), (2, 'y')");

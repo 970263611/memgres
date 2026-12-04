@@ -66,7 +66,7 @@ class FullJoinAdmissibilityTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE fja_a (x int, t text)");
         exec("CREATE TABLE fja_b (y int, t2 text)");

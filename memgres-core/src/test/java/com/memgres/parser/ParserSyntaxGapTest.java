@@ -24,7 +24,7 @@ class ParserSyntaxGapTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         // Table for GROUPING SETS / ROLLUP / CUBE tests

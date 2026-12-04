@@ -31,7 +31,7 @@ class DeclaredLimitsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -345,7 +345,7 @@ class DeclaredLimitsTest {
         exec("ALTER TABLE dl_lock ADD COLUMN ok3 int");
         exec("ALTER TABLE dl_lock RENAME TO dl_lock2");
         try (Connection other = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
              Statement st = other.createStatement()) {
             st.execute("ALTER TABLE dl_lock2 ADD COLUMN ok4 int");
         }
@@ -362,7 +362,7 @@ class DeclaredLimitsTest {
         exec("UPDATE dl_row SET v = 2 WHERE id = 1");
         assertEquals("2", scalar("SELECT v FROM dl_row WHERE id = 1"));
         try (Connection other = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
              Statement st = other.createStatement()) {
             st.execute("UPDATE dl_row SET v = 3 WHERE id = 1");
         }

@@ -26,7 +26,7 @@ class WhoseTransactionACallEndsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TABLE zws_t (id int)");
         exec("CREATE PROCEDURE zws_add(n int) LANGUAGE plpgsql AS $$"
                 + " BEGIN INSERT INTO zws_t VALUES (n); END $$");

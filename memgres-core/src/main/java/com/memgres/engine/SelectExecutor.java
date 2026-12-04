@@ -98,6 +98,17 @@ class SelectExecutor {
     // ---- SELECT ----
 
     QueryResult executeSelect(SelectStmt stmt) {
+        // A bare count(*) over one plain relation is answered from the relation's own bookkeeping
+        // instead of reading every row into a context first. Everything it must respect --
+        // privileges, locks, isolation, row-level security -- is checked on that path; anything
+        // outside its narrow shape returns null here and the plan below runs unchanged.
+        QueryResult countStar = executor.fromResolver.countStarFastPath(stmt);
+        if (countStar != null) return countStar;
+        // A bare min/max over an indexed column is read off the index's low or high entry.
+        // Same shape and isolation guards as the count path; anything outside them falls
+        // through to the plan below unchanged.
+        QueryResult minMax = executor.fromResolver.minMaxFastPath(stmt);
+        if (minMax != null) return minMax;
         boolean pushedCteScope = false;
         // A WITH item that writes is part of this one statement rather than a statement of its own,
         // and PostgreSQL runs them all from the statement's single snapshot. What one of them

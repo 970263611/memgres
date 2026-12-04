@@ -19,7 +19,7 @@ class DatabaseMetadataTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         exec("CREATE TABLE meta_parent(id int PRIMARY KEY, name text NOT NULL DEFAULT 'unknown')");
@@ -237,7 +237,7 @@ class DatabaseMetadataTest {
     @Test void getImportedKeys_returns_fk() throws Exception {
         // Use a separate connection to avoid cascade failure if the FK metadata query crashes
         try (Connection fkConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             DatabaseMetaData md = fkConn.getMetaData();
             try (ResultSet rs = md.getImportedKeys(null, null, "meta_child")) {
                 assertTrue(rs.next(), "Foreign key should be found");
@@ -255,7 +255,7 @@ class DatabaseMetadataTest {
     @Test void getExportedKeys_returns_reverse_fk() throws Exception {
         // Use a separate connection to avoid cascade failure if the FK metadata query crashes
         try (Connection fkConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             DatabaseMetaData md = fkConn.getMetaData();
             try (ResultSet rs = md.getExportedKeys(null, null, "meta_parent")) {
                 assertTrue(rs.next(), "Exported key should be found");

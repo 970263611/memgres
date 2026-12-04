@@ -34,7 +34,7 @@ class PoolingRetriesTest {
     Connection newConn() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(false);
         return c;
     }
@@ -311,7 +311,7 @@ class PoolingRetriesTest {
         // Establish a connection, set a session variable, then close it
         String jdbcUrl = memgres.getJdbcUrl() + "?preferQueryMode=simple";
         String user = memgres.getUser();
-        String pass = memgres.getPassword();
+        String pass = "";
 
         try (Connection c = DriverManager.getConnection(jdbcUrl, user, pass)) {
             c.setAutoCommit(false);

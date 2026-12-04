@@ -12,7 +12,7 @@ public class QuickParamTest {
     public static void main(String[] args) throws Exception {
         Memgres.logAllStatements = true;
         Memgres m = Memgres.builder().port(0).build().start();
-        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword());
+        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "");
 
         System.out.println("\n========== Q0: pg_type lookup for aclitem ==========");
         runAndDump(c, "SELECT oid, typname, typelem, typarray, typcategory, typlen FROM pg_type WHERE typname IN ('aclitem', '_aclitem', 'aclitem[]') OR oid IN (1033, 1034) ORDER BY oid");

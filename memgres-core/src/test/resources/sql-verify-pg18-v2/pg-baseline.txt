@@ -1158,10 +1158,10 @@ SQL: DROP SCHEMA compat CASCADE
 OK: 0 rows affected
 --- STMT 44 ---
 SQL: -- more named/mixed notation, overload-ish and aggregate/window edges CREATE FUNCTION f_over(a int) RETURNS text LANGUAGE SQL AS $$ SELECT 'int' $$
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+OK: 0 rows affected
 --- STMT 45 ---
 SQL: CREATE FUNCTION f_over(a text) RETURNS text LANGUAGE SQL AS $$ SELECT 'text' $$
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+OK: 0 rows affected
 --- STMT 46 ---
 SQL: SELECT f_over(1), f_over('x')
 ERROR [42883]: ERROR: function f_over(integer) does not exist

@@ -20,7 +20,7 @@ class SystemCatalogsCoverageTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
 
@@ -277,13 +277,13 @@ class SystemCatalogsCoverageTest {
     @Test
     void testPgSettingsServerVersion() throws SQLException {
         String ver = query1("SELECT setting FROM pg_settings WHERE name = 'server_version'");
-        assertEquals("18.0", ver);
+        assertEquals("18.7", ver);
     }
 
     @Test
     void testPgSettingsServerVersionNum() throws SQLException {
         String num = query1("SELECT setting FROM pg_settings WHERE name = 'server_version_num'");
-        assertEquals("180000", num);
+        assertEquals("180007", num);
     }
 
     @Test
@@ -333,7 +333,7 @@ class SystemCatalogsCoverageTest {
     @Test
     void testPgSettingsResetVal() throws SQLException {
         String resetVal = query1("SELECT reset_val FROM pg_settings WHERE name = 'server_version'");
-        assertEquals("18.0", resetVal);
+        assertEquals("18.7", resetVal);
     }
 
     @Test
@@ -858,12 +858,12 @@ class SystemCatalogsCoverageTest {
 
     @Test
     void testCurrentSettingServerVersion() throws SQLException {
-        assertEquals("18.0", query1("SELECT current_setting('server_version')"));
+        assertEquals("18.7", query1("SELECT current_setting('server_version')"));
     }
 
     @Test
     void testCurrentSettingServerVersionNum() throws SQLException {
-        assertEquals("180000", query1("SELECT current_setting('server_version_num')"));
+        assertEquals("180007", query1("SELECT current_setting('server_version_num')"));
     }
 
     @Test
@@ -1181,7 +1181,7 @@ class SystemCatalogsCoverageTest {
     @Test
     void testShowServerVersion() throws SQLException {
         String result = query1("SHOW server_version");
-        assertEquals("18.0", result);
+        assertEquals("18.7", result);
     }
 
     @Test

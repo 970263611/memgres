@@ -42,7 +42,7 @@ class MiscParserAndAdminTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -693,7 +693,7 @@ class MiscParserAndAdminTest {
             // Open a second independent connection; it should not see the temp table.
             try (Connection conn2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
                 conn2.setAutoCommit(true);
                 try (Statement s2 = conn2.createStatement()) {
                     // Either a fresh creation succeeds (table doesn't exist in conn2's temp schema)

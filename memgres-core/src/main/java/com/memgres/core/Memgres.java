@@ -4,8 +4,6 @@ import com.memgres.engine.Database;
 import com.memgres.engine.DatabaseRegistry;
 import com.memgres.engine.DatabaseSnapshot;
 import com.memgres.pgwire.PgWireServer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 
@@ -19,10 +17,34 @@ import java.io.Closeable;
  *     // use any PostgreSQL JDBC driver to connect
  * }
  * }</pre>
+ *
+ * <h2>Identity model</h2>
+ *
+ * <p>This server authenticates nobody. A startup packet carries a user name and nothing else:
+ * the engine answers {@code AuthenticationOk} immediately and runs every connection as the role
+ * named in that packet. There is no password to configure, store, compare or leak, and no
+ * authentication switch that can be left in the wrong position.</p>
+ *
+ * <p>What the user name still buys is the role system: a connection runs under the role it
+ * named, {@code GRANT}/{@code REVOKE}/{@code SET ROLE}/row-level security keep working exactly as
+ * PostgreSQL defines them, and an unknown role is created on connect so that a client naming a
+ * fresh role gets a working session rather than a catalogue error. Authority is therefore a
+ * property of the session, not a credential presented at the door.</p>
+ *
+ * <p>Two settings that used to be configurable are now fixed, because a wrong value makes the
+ * server either unreachable or surprising with no way for the caller to notice:</p>
+ * <ul>
+ *   <li>An unknown database name in a startup packet is created. A client that asks for a
+ *       database has already stated which database it wants; refusing it with {@code 3D000}
+ *       serves no one, and a test harness would have to pre-create every name it invents.</li>
+ * </ul>
+ *
+ * <p>The listening address is not configurable either, and deliberately so: the server binds
+ * loopback <em>and</em> the wildcard in every start, because remote clients are part of the
+ * deployment contract. Identity is the user name alone, so nothing needs to be opened or closed
+ * per deployment -- any host that can route to this machine can connect, and that is intended.</p>
  */
 public class Memgres implements Closeable {
-
-    private static final Logger LOG = LoggerFactory.getLogger(Memgres.class);
 
     /**
      * @deprecated Use {@link Builder#logAllStatements(boolean)} instead.
@@ -31,53 +53,37 @@ public class Memgres implements Closeable {
     public static boolean logAllStatements = false;
 
     private final int requestedPort;
-    private final int maxConnections;
-    private final String bindAddress;
     private final boolean logStatements;
     private final String defaultDatabaseName;
-    private final boolean autoCreateDatabases;
-    private final String authUser;
-    private final String authPassword;
-    private final boolean allowUsernameAsPassword;
-    private final boolean allowEmptyPassword;
+    /**
+     * The user name a client that sends no {@code user} startup parameter is given. It exists so
+     * that every session has an identity to report in {@code session_authorization},
+     * {@code current_user} and {@code pg_stat_activity}; it is not a credential.
+     */
+    private final String user;
     private final DatabaseRegistry registry;
     private final Database database;
     private PgWireServer server;
     private int actualPort;
     private DatabaseSnapshot snapshot;
 
-    protected Memgres(int port, int maxConnections, int maxPreparedTransactions, String bindAddress, boolean logStatements,
-                    String defaultDatabaseName, boolean autoCreateDatabases) {
-        this(port, maxConnections, maxPreparedTransactions, bindAddress, logStatements,
-                defaultDatabaseName, autoCreateDatabases, "memgres", "memgres", true, false);
-    }
-
-    protected Memgres(int port, int maxConnections, int maxPreparedTransactions, String bindAddress, boolean logStatements,
-                    String defaultDatabaseName, boolean autoCreateDatabases,
-                    String authUser, String authPassword, boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
+    private Memgres(int port, int maxConnections, int maxPreparedTransactions, boolean logStatements,
+                    String defaultDatabaseName, String user) {
         this.requestedPort = port;
-        this.maxConnections = maxConnections;
-        this.bindAddress = bindAddress;
         this.logStatements = logStatements;
         this.defaultDatabaseName = defaultDatabaseName;
-        this.autoCreateDatabases = autoCreateDatabases;
-        this.authUser = authUser;
-        this.authPassword = authPassword;
-        this.allowUsernameAsPassword = allowUsernameAsPassword;
-        this.allowEmptyPassword = allowEmptyPassword;
+        this.user = user;
         this.registry = new DatabaseRegistry(defaultDatabaseName);
         this.registry.setMaxConnections(maxConnections);
         this.registry.setMaxPreparedTransactions(maxPreparedTransactions);
-        this.registry.setAutoCreateDatabases(autoCreateDatabases);
         this.database = registry.getDefaultDatabase();
     }
 
     public Memgres start() {
         // Instance setting takes precedence; fall back to deprecated static field
         if (logStatements) logAllStatements = true;
-        server = new PgWireServer(registry, authPassword, allowUsernameAsPassword, allowEmptyPassword);
-        actualPort = server.start(requestedPort, bindAddress);
-        LOG.info("Memgres started on port {}", actualPort);
+        server = new PgWireServer(registry, user);
+        actualPort = server.start(requestedPort);
         return this;
     }
 
@@ -85,16 +91,28 @@ public class Memgres implements Closeable {
         return actualPort;
     }
 
+    /**
+     * The URL a client on this machine uses to reach the server: loopback by address, never by
+     * name.
+     *
+     * <p>{@code localhost} is resolved by the client's resolver, not by the server, and it can
+     * come back as {@code ::1} or {@code 127.0.0.1} depending on the host's ordering and the
+     * client's address preference. The server listens on the wildcard, so both are reachable
+     * in principle -- but a name also gives any process that took the other family's loopback
+     * port on the same number a way to answer instead, which surfaces as an unexplained
+     * "could not connect for SSL" or a hang. An address removes the choice: there is exactly one
+     * socket this URL can reach, and it is the one this instance bound.</p>
+     */
     public String getJdbcUrl() {
-        return "jdbc:postgresql://localhost:" + actualPort + "/" + defaultDatabaseName;
+        return "jdbc:postgresql://127.0.0.1:" + actualPort + "/" + defaultDatabaseName;
     }
 
+    /**
+     * The user name a connection uses when its startup packet names none. A client that names
+     * its own user is run as that role instead; this is only the fallback identity.
+     */
     public String getUser() {
-        return authUser;
-    }
-
-    public String getPassword() {
-        return authPassword;
+        return user;
     }
 
     public Database getDatabase() {
@@ -107,7 +125,6 @@ public class Memgres implements Closeable {
      */
     public void snapshot() {
         this.snapshot = DatabaseSnapshot.capture(database);
-        LOG.debug("Database snapshot captured");
     }
 
     /**
@@ -119,14 +136,12 @@ public class Memgres implements Closeable {
             throw new IllegalStateException("No snapshot to restore. Call snapshot() first.");
         }
         snapshot.restore(database);
-        LOG.debug("Database restored to snapshot");
     }
 
     @Override
     public void close() {
         if (server != null) {
             server.stop();
-            LOG.info("Memgres stopped");
         }
     }
 
@@ -137,16 +152,10 @@ public class Memgres implements Closeable {
     public static class Builder {
         private int port = 0;
         private int maxConnections = 100;
-        private String bindAddress = "localhost";
         private boolean logAllStatements = false;
         private String defaultDatabaseName = "memgres";
-        private boolean autoCreateDatabases = true;
         private int maxPreparedTransactions = 0;
-        private String authUser = "memgres";
-        private String authPassword = "memgres";
-        // 默认 true 保持内嵌测试客户端（大量 user=test/pass=test）兼容。
-        private boolean allowUsernameAsPassword = true;
-        private boolean allowEmptyPassword = false;
+        private String user = "memgres";
 
         public Builder port(int port) {
             this.port = port;
@@ -175,16 +184,6 @@ public class Memgres implements Closeable {
         }
 
         /**
-         * Set the address to bind the server to.
-         * Default is {@code "localhost"} (loopback only).
-         * Use {@code "0.0.0.0"} to listen on all interfaces.
-         */
-        public Builder bindAddress(String bindAddress) {
-            this.bindAddress = bindAddress;
-            return this;
-        }
-
-        /**
          * If true, logs every SQL statement and protocol message at INFO level.
          * Useful for debugging. Default is false.
          */
@@ -203,49 +202,20 @@ public class Memgres implements Closeable {
         }
 
         /**
-         * If true, databases are automatically created when a client connects
-         * to a database name that does not yet exist. This is convenient for
-         * testing but diverges from standard PostgreSQL behavior.
-         * Default is true.
+         * Sets the user name a connection runs as when its startup packet names none. This is an
+         * identity, not a credential: no password accompanies it, and a client that names its own
+         * user runs as that role instead. Default {@code "memgres"}, which is created as a
+         * superuser on startup, so a session with no role of its own still reaches everything it
+         * was able to reach before.
          */
-        public Builder autoCreateDatabases(boolean autoCreateDatabases) {
-            this.autoCreateDatabases = autoCreateDatabases;
-            return this;
-        }
-
-        /** 设置认证用户名，同时作为 getUser() 返回值。默认 "memgres"。 */
-        public Builder authUser(String authUser) {
-            this.authUser = authUser;
-            return this;
-        }
-
-        /** 设置认证口令，同时作为 getPassword() 返回值。默认 "memgres"。 */
-        public Builder authPassword(String authPassword) {
-            this.authPassword = authPassword;
-            return this;
-        }
-
-        /**
-         * 是否允许"用户名即口令"的测试约定（user=x/pass=x 即可登录）。
-         * 默认 true 以保持内嵌测试兼容；对外部署时务必传 false。
-         */
-        public Builder allowUsernameAsPassword(boolean allow) {
-            this.allowUsernameAsPassword = allow;
-            return this;
-        }
-
-        /**
-         * 是否接受空口令。默认 false（拒绝）。仅当明确需要无口令内嵌实例时开启。
-         */
-        public Builder allowEmptyPassword(boolean allow) {
-            this.allowEmptyPassword = allow;
+        public Builder user(String user) {
+            this.user = user;
             return this;
         }
 
         public Memgres build() {
-            return new Memgres(port, maxConnections, maxPreparedTransactions, bindAddress, logAllStatements,
-                    defaultDatabaseName, autoCreateDatabases,
-                    authUser, authPassword, allowUsernameAsPassword, allowEmptyPassword);
+            return new Memgres(port, maxConnections, maxPreparedTransactions, logAllStatements,
+                    defaultDatabaseName, user);
         }
     }
 }

@@ -22,7 +22,7 @@ class WindowPlpgsqlTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE wt (id int, val int)");
             s.execute("INSERT INTO wt VALUES (1,10),(2,20),(3,30),(4,40),(5,50)");

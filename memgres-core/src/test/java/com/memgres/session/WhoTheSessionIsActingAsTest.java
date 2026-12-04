@@ -24,7 +24,7 @@ class WhoTheSessionIsActingAsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE ROLE zwq_plain LOGIN");
         exec("CREATE ROLE zwq_super LOGIN SUPERUSER");
     }

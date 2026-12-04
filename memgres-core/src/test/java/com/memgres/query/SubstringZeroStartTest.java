@@ -21,7 +21,7 @@ class SubstringZeroStartTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
     }
 
     @Test void zero_start_length_2() throws Exception {

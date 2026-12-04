@@ -22,7 +22,7 @@ class PgPreparedStatementsCursorsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -473,7 +473,7 @@ class PgPreparedStatementsCursorsTest {
         // Open a second connection
         try (Connection conn2 = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             conn2.setAutoCommit(true);
             try (Statement st = conn2.createStatement();
                  ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_prepared_statements")) {
@@ -493,7 +493,7 @@ class PgPreparedStatementsCursorsTest {
             // Open a second connection
             try (Connection conn2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
                 conn2.setAutoCommit(true);
                 try (Statement st = conn2.createStatement();
                      ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_cursors")) {
@@ -782,7 +782,7 @@ class PgPreparedStatementsCursorsTest {
     void connectionCloseCleansPreparedStatements() throws Exception {
         Connection conn2 = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn2.setAutoCommit(true);
         try (Statement st = conn2.createStatement()) {
             st.execute("PREPARE conn_close_plan AS SELECT 1");
@@ -797,7 +797,7 @@ class PgPreparedStatementsCursorsTest {
         // (verified implicitly — another session never saw them; and if we reconnect, it's a new session)
         try (Connection conn3 = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             conn3.setAutoCommit(true);
             try (Statement st = conn3.createStatement();
                  ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_prepared_statements")) {
@@ -1008,7 +1008,7 @@ class PgPreparedStatementsCursorsTest {
     void protocolPreparedStatementVisibleInCatalog() throws Exception {
         // Use a separate connection in extended query mode (no preferQueryMode=simple)
         try (Connection extConn = DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl(), memgres.getUser(), "")) {
             extConn.setAutoCommit(true);
             // Create a named prepared statement via JDBC (triggers Parse with a name after threshold)
             // But we can directly test by using SQL PREPARE and checking from_sql
@@ -1036,7 +1036,7 @@ class PgPreparedStatementsCursorsTest {
         // show from_sql=false. JDBC uses unnamed stmts initially, so we need prepareThreshold=1
         // to force named server-side prepared statements on first execute.
         try (Connection extConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?prepareThreshold=1", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?prepareThreshold=1", memgres.getUser(), "")) {
             extConn.setAutoCommit(true);
             // Execute a prepared statement — after threshold, JDBC creates named server-side stmt
             try (java.sql.PreparedStatement ps = extConn.prepareStatement("SELECT 1 AS val")) {

@@ -22,7 +22,7 @@ import java.util.*;
  */
 public class IndexSqlFileBaselineCollector {
 
-    private static final String PG_URL = "jdbc:postgresql://localhost:5432/memgrestest?preferQueryMode=simple";
+    private static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
     private static final String PG_USER = "memgres";
     private static final String PG_PASS = "memgres";
 

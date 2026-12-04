@@ -35,7 +35,7 @@ class TimestamptzTextParamComparisonTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?binaryTransfer=false", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?binaryTransfer=false", memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE tstz_param_t (id int PRIMARY KEY, ts timestamptz)");
             s.execute("INSERT INTO tstz_param_t VALUES (1, '2026-01-13 00:00:00+00')");

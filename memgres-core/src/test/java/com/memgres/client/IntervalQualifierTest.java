@@ -36,7 +36,7 @@ class IntervalQualifierTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("SET TimeZone = 'UTC'");
         exec("CREATE TABLE ivq_t (id int, d interval, ts timestamptz, tsn timestamp, "
                 + "tz timetz, iv3 interval(3))");

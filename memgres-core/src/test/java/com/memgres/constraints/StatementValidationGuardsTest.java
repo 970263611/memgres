@@ -32,7 +32,7 @@ class StatementValidationGuardsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE svg_p (a int, b int, PRIMARY KEY (a,b))");
         exec("INSERT INTO svg_p VALUES (1,1)");
@@ -52,7 +52,7 @@ class StatementValidationGuardsTest {
     private static Connection open() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

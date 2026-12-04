@@ -21,7 +21,7 @@ class TextSearchCorrectnessTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -366,7 +366,7 @@ class TextSearchCorrectnessTest {
     void tsRank980ExtendedProtocol() throws SQLException {
         // Test with extended protocol (separate connection without simple mode)
         try (Connection extConn = DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
              Statement s = extConn.createStatement()) {
             extConn.setAutoCommit(true);
             s.execute("DROP SCHEMA IF EXISTS test_980_ext CASCADE");
@@ -420,7 +420,7 @@ class TextSearchCorrectnessTest {
             // Also test with simple mode on same connection
             try (Connection simConn = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
                  Statement s2 = simConn.createStatement()) {
                 s2.execute("SET search_path TO test_980_ext");
                 ResultSet rs2 = s2.executeQuery("SELECT article_id, search_doc FROM articles ORDER BY article_id");

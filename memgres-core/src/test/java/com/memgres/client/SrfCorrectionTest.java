@@ -59,7 +59,7 @@ class SrfCorrectionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE src_dpt (id int PRIMARY KEY, name text, budget int)");
         exec("INSERT INTO src_dpt VALUES (1,'eng',100),(2,'ops',200),(3,'hr',300)");
@@ -151,8 +151,9 @@ class SrfCorrectionTest {
     private static int positionOf(SQLException e) {
         String message = e.getMessage();
         // The JDBC driver renders the ErrorResponse P field in the JVM's locale: "Position: 6"
-        // in English and "位置：6" in Chinese. The position is sent either way; only its label
-        // changes, so read both spellings rather than treating a Chinese locale as "no position".
+        // in English and the same label translated in Chinese. The position is sent either way;
+        // only its label changes, so read both spellings rather than treating a Chinese locale
+        // as "no position".
         int at = message.indexOf("Position: ");
         int prefix = "Position: ".length();
         if (at < 0) {

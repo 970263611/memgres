@@ -32,7 +32,7 @@ class WindowOffsetResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE win_off (id int, v int, o int, s smallint, d date, n numeric)");
             st.execute("INSERT INTO win_off VALUES"

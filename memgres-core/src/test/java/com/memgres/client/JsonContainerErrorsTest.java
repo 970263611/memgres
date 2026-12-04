@@ -27,7 +27,7 @@ class JsonContainerErrorsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE jce_t (id int, j jsonb)");
         exec("INSERT INTO jce_t VALUES (1, '{\"b\":1,\"aa\":2}'), (2, '\"scalar\"'), (3, '[1,2]')");

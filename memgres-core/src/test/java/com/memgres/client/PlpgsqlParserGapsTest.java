@@ -23,7 +23,7 @@ class PlpgsqlParserGapsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE ppg_rr (a int, b int)");
         exec("CREATE TYPE ppg_pc AS (x int, y text)");

@@ -87,6 +87,29 @@ final class OperatorResolution {
     }
 
     /**
+     * Answers already worked out, keyed by "spelling|left oid|right oid|left name|right name".
+     *
+     * <p>The question is asked once per row while a query runs, and its answer depends only on
+     * what is in the key -- the table it reads is built once and never changes. Without this a
+     * filtered scan spent a fifth of its time rebuilding the same candidate list for the same
+     * pair of types.
+     *
+     * <p>A refusal is cached as its message and SQLSTATE rather than as a throwable: a throwable
+     * carries the stack of the row that first raised it, and every later row would report that
+     * row's frames. The map is bounded, because a statement may compare values whose types are
+     * not known until it runs.
+     */
+    private static final Map<String, String[]> VERDICTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether an entry may be added; past this the cache stops growing and answers are recomputed. */
+    private static final int VERDICT_CACHE_LIMIT = 4096;
+
+    private static String verdictKey(String name, int left, int right, String leftName,
+                                     String rightName) {
+        return name + "|" + left + "|" + right + "|" + leftName + "|" + rightName;
+    }
+
+    /**
      * The complaint PostgreSQL raises for this operator over these operand types, or null when
      * this rule cannot say the operator is missing.
      *
@@ -98,6 +121,27 @@ final class OperatorResolution {
                                        String rightName) {
         List<Object[]> rows = BY_NAME.get(name);
         if (rows == null || rows.isEmpty()) return null;   // a spelling this table does not model
+        // Only a fully typed question has an answer worth remembering: an untyped operand's
+        // resolution depends on the candidate list, which is exactly what is being computed.
+        boolean cacheable = left > 0 && right > 0;
+        String key = cacheable ? verdictKey(name, left, right, leftName, rightName) : null;
+        if (cacheable) {
+            String[] known = VERDICTS.get(key);
+            if (known != null) {
+                return known[0] == null ? null : new MemgresException(known[1], known[0]);
+            }
+        }
+        MemgresException verdict = refusalUncached(name, left, right, leftName, rightName, rows);
+        if (cacheable && VERDICTS.size() < VERDICT_CACHE_LIMIT) {
+            VERDICTS.put(key, verdict == null ? new String[]{null}
+                    : new String[]{verdict.getSqlState(), verdict.getMessage()});
+        }
+        return verdict;
+    }
+
+    private static MemgresException refusalUncached(String name, int left, int right,
+                                                    String leftName, String rightName,
+                                                    List<Object[]> rows) {
         boolean prefix = left == 0;
         if (!judgeable(left) && !prefix) return null;
         if (!judgeable(right)) return null;

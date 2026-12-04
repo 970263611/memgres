@@ -24,7 +24,7 @@ class JsonbOperatorsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE EXTENSION IF NOT EXISTS hstore");
         }

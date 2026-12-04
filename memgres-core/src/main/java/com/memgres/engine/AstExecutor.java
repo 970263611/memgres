@@ -78,6 +78,110 @@ public class AstExecutor {
     private int executeDepth;
     final ExprEvaluator exprEvaluator = new ExprEvaluator(this);
     final SelectExecutor selectExecutor = new SelectExecutor(this);
+
+    /**
+     * Facts about this statement's expression tree that cannot change while it runs.
+     *
+     * <p>An expression is evaluated once per row, but most of what has to be worked out before a
+     * row can be evaluated does not depend on the row at all: the value of a literal, the type a
+     * literal is declared to have, the type name an operand is declared with, whether a pair of
+     * operand types has an operator at all. Asking those questions again for every row turned a
+     * 100k-row filtered scan into 100k repetitions of type resolution and literal parsing, and
+     * cost roughly fifteen times the scan it was filtering.</p>
+     *
+     * <p>The maps are keyed by node identity and are dropped when the outermost statement ends,
+     * so nothing computed under one statement's settings survives into the next: a prepared
+     * statement's parameters or a changed DateStyle are always read afresh. Everything stored is
+     * a pure function of the node (and, for the operand-type map, of the type name it was asked
+     * about) within one statement.</p>
+     */
+    private Map<Expression, Object> statementLiteralValues = new IdentityHashMap<>();
+    private Map<Expression, String> statementLiteralTypes = new IdentityHashMap<>();
+    private Map<Expression, Object> statementOperatorVerdicts = new IdentityHashMap<>();
+    private Map<String, Integer> statementOperandOids = new HashMap<>();
+    private Map<Expression, String> statementDeclaredTypes = new IdentityHashMap<>();
+
+    /** Stands in for "this node is declared to have no type", which a map cannot hold. */
+    private static final String MEMO_NO_TYPE = "\u0000none";
+
+    /** A literal whose value is SQL NULL, kept apart from "not computed yet". */
+    static final Object MEMO_NOT_COMPUTED = new Object();
+    static final Object MEMO_NULL = new Object();
+
+    /** The value this literal already produced in this statement, or {@link #MEMO_NOT_COMPUTED}. */
+    Object memoLiteralValue(Expression expr) {
+        Object v = statementLiteralValues.get(expr);
+        return v == null ? MEMO_NOT_COMPUTED : v;
+    }
+
+    void memoizeLiteralValue(Expression expr, Object value) {
+        statementLiteralValues.put(expr, value == null ? MEMO_NULL : value);
+    }
+
+    /** The declared type of a literal node, or null when it has not been worked out yet. */
+    String memoLiteralType(Expression expr) {
+        return statementLiteralTypes.get(expr);
+    }
+
+    void memoizeLiteralType(Expression expr, String type) {
+        statementLiteralTypes.put(expr, type);
+    }
+
+    /** What an earlier row decided about this operator node, or {@link #MEMO_NOT_COMPUTED}. */
+    Object memoOperatorVerdict(Expression expr) {
+        Object v = statementOperatorVerdicts.get(expr);
+        return v == null ? MEMO_NOT_COMPUTED : v;
+    }
+
+    void memoizeOperatorVerdict(Expression expr, Object verdict) {
+        statementOperatorVerdicts.put(expr, verdict);
+    }
+
+    /** The OID a declared type name was read as in this statement, if it was read at all. */
+    Integer memoOperandOid(String declared) {
+        return statementOperandOids.get(declared);
+    }
+
+    void memoizeOperandOid(String declared, Integer oid) {
+        statementOperandOids.put(declared, oid);
+    }
+
+    /**
+     * The type name an expression was already resolved to in this statement, or
+     * {@link #MEMO_NOT_COMPUTED} when it has not been asked yet. {@link #MEMO_NULL} means the
+     * answer was "no declared type".
+     */
+    Object memoDeclaredType(Expression expr) {
+        String remembered = statementDeclaredTypes.get(expr);
+        if (remembered == null) return MEMO_NOT_COMPUTED;
+        return MEMO_NO_TYPE.equals(remembered) ? MEMO_NULL : remembered;
+    }
+
+    void memoizeDeclaredType(Expression expr, String type) {
+        statementDeclaredTypes.put(expr, type == null ? MEMO_NO_TYPE : type);
+    }
+
+    /**
+     * Forget the resolved type names, which a change in the enclosing level's folded answers can
+     * invalidate: a call that was an aggregate a moment ago may now be answered by a value of the
+     * type that level settled on.
+     */
+    void clearDeclaredTypeMemo() {
+        statementDeclaredTypes = new IdentityHashMap<>();
+    }
+
+    /**
+     * Drop everything worked out about this statement's expressions. Called when the outermost
+     * statement starts (so nothing from a previous execution answers for this one) and when it
+     * ends (so nothing outlives the settings it was computed under).
+     */
+    private void clearStatementExpressionFacts() {
+        statementLiteralValues = new IdentityHashMap<>();
+        statementLiteralTypes = new IdentityHashMap<>();
+        statementOperatorVerdicts = new IdentityHashMap<>();
+        statementOperandOids = new HashMap<>();
+        statementDeclaredTypes = new IdentityHashMap<>();
+    }
     // Stack of outer row contexts for correlated subqueries
     final Deque<RowContext> outerContextStack = new ArrayDeque<>();
     // CTE registry: name -> query body (scoped per top-level query)
@@ -335,6 +439,7 @@ public class AstExecutor {
                 existsIndexes.clear();
                 baseTablesByName.clear();
                 scalarSubqueries.clear();
+                clearStatementExpressionFacts();
             }
             executeDepth++;
             try {
@@ -347,6 +452,7 @@ public class AstExecutor {
                     existsIndexes.clear();
                     baseTablesByName.clear();
                     scalarSubqueries.clear();
+                    clearStatementExpressionFacts();
                 }
             }
         } finally {
@@ -747,6 +853,16 @@ public class AstExecutor {
     /** How many statements of this session are part-way through, so nesting can be told apart. */
     private int statementsRunning;
 
+    /**
+     * How many set-operation arm executions this statement is nested inside. The checks a
+     * set operation's own execution repeats per arm — the FILTER walk and the row-lock walk
+     * — are asked of the whole tree once at the outermost level, which is where the client
+     * can see their verdicts; the arm descent raises this count so the nested repeats, whose
+     * cost per level is the subtree walked again (an n-row VALUES chain would pay it n
+     * times, quadratic overall), step aside without changing what any statement reports.
+     */
+    int setOpArmDepth;
+
     /** The key sets built for correlated EXISTS subqueries of the statement now running. */
     private final java.util.IdentityHashMap<ExistsExpr, ExistsKeyIndex> existsIndexes =
             new java.util.IdentityHashMap<>();
@@ -867,7 +983,12 @@ public class AstExecutor {
         // are judged. Only names are resolved and the target is only described: nothing is read
         // and nothing is written by the check itself.
         if (isDataModifying(stmt)) dmlExecutor.checkTargetsResolvable(stmt);
-        if (stmt instanceof SetOpStmt || isDataModifying(stmt)) {
+        // The outermost set operation has already had this walk over its whole tree -- every
+        // nested arm included -- before any of it ran; repeating it per arm re-reads a subtree
+        // the walk at the top covered, which turns an n-row VALUES chain quadratic. The
+        // verdict is identical either way: the top-level walk is the one whose refusal the
+        // client sees first.
+        if ((stmt instanceof SetOpStmt || isDataModifying(stmt)) && setOpArmDepth == 0) {
             FilterCheck.reject(selectExecutor, stmt, null);
         }
         if (stmt instanceof SelectStmt) return selectExecutor.executeSelect(((SelectStmt) stmt));
@@ -1446,9 +1567,28 @@ public class AstExecutor {
         return session != null ? session.getEffectiveSchema() : "public";
     }
 
+    /**
+     * Whether this session's search_path names pg_catalog as a written entry, rather than only
+     * reaching it through the entry PostgreSQL appends to every path.
+     *
+     * <p>The distinction decides where a CREATE may land: PostgreSQL 18 measured, a path that
+     * names pg_catalog explicitly and whose other entries are gone makes pg_catalog the creation
+     * target, and a superuser is allowed to create there. A path that reaches pg_catalog only
+     * through the implicit tail selects no schema at all, and the CREATE is refused.</p>
+     */
+    boolean searchPathNamesPgCatalogExplicitly() {
+        if (session == null) return false;
+        String searchPath = session.getGucSettings().get("search_path");
+        if (searchPath == null) return false;
+        for (String entry : searchPath.split(",")) {
+            String name = entry.trim().replace("\"", "").replace("'", "");
+            if ("pg_catalog".equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
     /** The schema a CREATE lands in; raises when search_path names no usable schema. */
-    String creationSchema() {
-        return session != null ? session.getCreationSchema() : "public";
+    String creationSchema() {        return session != null ? session.getCreationSchema() : "public";
     }
 
     /**
@@ -1672,19 +1812,16 @@ public class AstExecutor {
     /**
      * Whether this role is answerable to the privilege system at all.
      *
-     * <p>A superuser is not, and neither is the role the server was started as when nothing has
-     * been recorded about it — an embedded database in which nobody has created a role behaves as
-     * it always did.
+     * <p>A superuser is not. A role with no catalogue entry is treated as an ordinary role and
+     * must go through the privilege checks: a name that is not in pg_authid grants no rights.
+     * The bootstrap superusers (memgres, postgres, test) are real roles with SUPERUSER set in
+     * the catalogue, so they still bypass checks through the branch above — no name-based
+     * shortcut is needed, and an unknown name can no longer claim superuser powers.
      */
     boolean bypassesPrivilegeChecks(String role) {
         if (role == null) return true;
         Map<String, String> roleAttrs = database.getRole(role);
-        if (roleAttrs != null && "true".equalsIgnoreCase(roleAttrs.get("SUPERUSER"))) return true;
-        if (roleAttrs == null) {
-            String lower = role.toLowerCase(java.util.Locale.ROOT);
-            return "memgres".equals(lower) || "test".equals(lower) || "postgres".equals(lower);
-        }
-        return false;
+        return roleAttrs != null && "true".equalsIgnoreCase(roleAttrs.get("SUPERUSER"));
     }
 
     /**

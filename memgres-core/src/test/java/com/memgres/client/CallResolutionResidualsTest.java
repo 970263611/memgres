@@ -28,7 +28,7 @@ class CallResolutionResidualsTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE crr_t (n numeric, i int, b bigint, s text)");
             st.execute("INSERT INTO crr_t VALUES (2, 2, 2, 'ab')");

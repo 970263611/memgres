@@ -48,7 +48,7 @@ class PgDumpFullRoundTripTest {
         // Instance A: populate with reference schema + data
         sourceMemgres = Memgres.builder().port(0).build().start();
         srcConn = DriverManager.getConnection(sourceMemgres.getJdbcUrl(),
-                sourceMemgres.getUser(), sourceMemgres.getPassword());
+                sourceMemgres.getUser(), "");
         srcConn.setAutoCommit(true);
         PgDumpFromMemgresTest.populateReferenceSchema(srcConn);
 
@@ -60,7 +60,7 @@ class PgDumpFullRoundTripTest {
         // Instance B: restore the dump
         targetMemgres = Memgres.builder().port(0).build().start();
         tgtConn = DriverManager.getConnection(targetMemgres.getJdbcUrl(),
-                targetMemgres.getUser(), targetMemgres.getPassword());
+                targetMemgres.getUser(), "");
         tgtConn.setAutoCommit(true);
 
         List<String> errors = PgDumpFromMemgresTest.restoreDump(tgtConn, fullDump);
@@ -92,7 +92,7 @@ class PgDumpFullRoundTripTest {
 
     static String runPgDump(int port) throws Exception {
         List<String> cmd = Cols.listOf(PG_DUMP,
-                "-h", "localhost", "-p", String.valueOf(port),
+                "-h", "127.0.0.1", "-p", String.valueOf(port),
                 "-U", "memgres", "-d", "memgres",
                 "--no-password", "--format=plain");
         ProcessBuilder pb = new ProcessBuilder(cmd);

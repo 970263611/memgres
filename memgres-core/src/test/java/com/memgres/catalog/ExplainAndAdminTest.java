@@ -29,7 +29,7 @@ class ExplainAndAdminTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE admin_t(id int PRIMARY KEY, a int, b text)");
         exec("INSERT INTO admin_t VALUES (1, 10, 'x'), (2, 20, 'y')");

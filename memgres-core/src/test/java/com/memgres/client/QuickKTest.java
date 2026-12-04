@@ -4,7 +4,7 @@ import java.sql.*;
 public class QuickKTest {
     public static void main(String[] args) throws Exception {
         Memgres m = Memgres.builder().port(0).build().start();
-        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword());
+        Connection c = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "");
 
         // Get public nsOid
         int nsOid;

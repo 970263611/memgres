@@ -10,7 +10,7 @@ import java.sql.*;
  */
 public class ListenNotifyRollbackPgCheck {
     public static void main(String[] args) throws Exception {
-        String url = "jdbc:postgresql://localhost:5432/memgrestest";
+        String url = "jdbc:postgresql://127.0.0.1:5432/memgrestest";
         try (Connection listener = DriverManager.getConnection(url, "memgres", "memgres");
              Connection notifier = DriverManager.getConnection(url, "memgres", "memgres")) {
             listener.setAutoCommit(true);

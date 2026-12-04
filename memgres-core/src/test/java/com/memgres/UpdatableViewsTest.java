@@ -21,7 +21,7 @@ class UpdatableViewsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE uv_base (id SERIAL PRIMARY KEY, a INT, b TEXT)");

@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 
 /**
  * A hash-map based index for a set of columns on a table.
@@ -30,6 +31,17 @@ public class TableIndex {
     // ConcurrentHashMap for defensive thread-safety — all mutations are serialized by
     // Table.writeLock, but CHM prevents catastrophic corruption if any path is ever missed.
     private final ConcurrentHashMap<IndexKey, Object> entries = new ConcurrentHashMap<>();
+
+    // Ordered mirror of entries, built lazily on the first range probe and kept in step
+    // afterwards. A hash map answers only an exact key, so BETWEEN and the comparison
+    // operators fell back to reading the whole relation; this ordered copy lets a range
+    // read only the span between its bounds. Rows are never copied — both maps reference
+    // the same row arrays — so the mirror costs one tree node per distinct key and nothing
+    // per column. Built on first use so a table that never sees a range predicate never
+    // pays for it: until then puts touch only the hash map.
+    private final Object buildLock = new Object();
+    private volatile ConcurrentSkipListMap<IndexKey, Object> ordered;
+    private volatile boolean orderedReady;
 
     public TableIndex(String constraintName, int[] columnIndices, boolean unique,
                       List<Column> tableColumns) {
@@ -80,24 +92,33 @@ public class TableIndex {
             }
         }
         Object existing = entries.get(key);
+        Object value;
         if (existing == null) {
-            entries.put(key, row);
-            return;
-        }
-        if (existing instanceof List) {
+            value = row;
+        } else if (existing instanceof List) {
             @SuppressWarnings("unchecked")
             List<Object[]> list = (List<Object[]>) existing;
             for (Object[] present : list) {
                 if (present == row) return;
             }
             list.add(row);
+            value = list;
+        } else if (existing == row) {
             return;
+        } else {
+            List<Object[]> list = new ArrayList<>(2);
+            list.add((Object[]) existing);
+            list.add(row);
+            value = list;
         }
-        if (existing == row) return;
-        List<Object[]> list = new ArrayList<>(2);
-        list.add((Object[]) existing);
-        list.add(row);
-        entries.put(key, list);
+        entries.put(key, value);
+        // Always settle the mirror's readiness before writing it: a build running on a
+        // reader's thread may have copied entries without this key (its iterator is only
+        // weakly consistent), so this write is what guarantees the key reaches the mirror.
+        // Skipping it when not yet ready could leave the row in the hash map and absent
+        // from the ordered copy for good.
+        ensureOrdered();
+        ordered.put(key, value);
     }
 
     /**
@@ -154,8 +175,22 @@ public class TableIndex {
                 // never pays for a list.
                 entries.put(key, list.get(0));
             }
+            if (orderedReady) {
+                // The skip list shares the list object, so the in-place removals above
+                // are already visible through it; only a collapsed value or a removed
+                // key needs rewriting here.
+                Object current = entries.get(key);
+                if (current == null) {
+                    ordered.remove(key);
+                } else {
+                    ordered.put(key, current);
+                }
+            }
         } else if (existing == row) {
             entries.remove(key);
+            if (orderedReady) {
+                ordered.remove(key);
+            }
         }
     }
 
@@ -211,11 +246,190 @@ public class TableIndex {
     /** Clear all entries. */
     public void clear() {
         entries.clear();
+        if (orderedReady) {
+            ordered.clear();
+        }
     }
 
     /** Number of distinct keys in the index. */
     public int size() {
         return entries.size();
+    }
+
+    /**
+     * Build the ordered mirror on first use. The flip to ready happens inside the build
+     * lock, so a writer that arrives mid-build waits for the build and then writes its own
+     * key into the mirror itself: every mutation completed before the copy is captured by
+     * it, and every one made during or after it writes the mirror on its own. No key can
+     * fall between the two.
+     */
+    private void ensureOrdered() {
+        if (orderedReady) return;
+        synchronized (buildLock) {
+            if (orderedReady) return;
+            ConcurrentSkipListMap<IndexKey, Object> fresh =
+                    new ConcurrentSkipListMap<>(IndexKey::compareTo);
+            fresh.putAll(entries);
+            ordered = fresh;
+            orderedReady = true;
+        }
+    }
+
+    /**
+     * Rows whose key lies between the given bounds, or every row when both bounds are null.
+     *
+     * <p>The bounds are arrays of the same width as the index key, already in the form the
+     * column stores. A key with any null component is left out whatever the bounds say:
+     * SQL gives a comparison against NULL the unknown verdict, so no range predicate can
+     * match such a row, and a non-unique index files NULL keys where only the unique ones
+     * leave them out.
+     *
+     * @param lower lower bound values, or null for unbounded below
+     * @param lowerInclusive whether a row exactly at the lower bound belongs
+     * @param upper upper bound values, or null for unbounded above
+     * @param upperInclusive whether a row exactly at the upper bound belongs
+     * @return the rows in the span, in key order
+     */
+    public List<Object[]> rangeScan(Object[] lower, boolean lowerInclusive,
+                                    Object[] upper, boolean upperInclusive) {
+        ensureOrdered();
+        ConcurrentSkipListMap<IndexKey, Object> map = ordered;
+        IndexKey lo = lower == null ? null : makeKey(lower);
+        IndexKey hi = upper == null ? null : makeKey(upper);
+        // A range whose bounds cross matches nothing: BETWEEN 500 AND 100 is an empty
+        // span, not an error, and the skip list refuses to build one. Bounds that meet
+        // exactly answer at most the single shared key, and nothing at all when either
+        // end of the meeting is exclusive.
+        if (lo != null && hi != null) {
+            int cmp = lo.compareTo(hi);
+            if (cmp > 0 || (cmp == 0 && (!lowerInclusive || !upperInclusive))) {
+                return new ArrayList<>();
+            }
+        }
+        SortedMap<IndexKey, Object> span;
+        if (lo == null && hi == null) {
+            span = map;
+        } else if (lo == null) {
+            span = map.headMap(hi, upperInclusive);
+        } else if (hi == null) {
+            span = map.tailMap(lo, lowerInclusive);
+        } else {
+            span = map.subMap(lo, lowerInclusive, hi, upperInclusive);
+        }
+        List<Object[]> out = new ArrayList<>();
+        for (Map.Entry<IndexKey, Object> e : span.entrySet()) {
+            if (e.getKey().hasNullComponent()) continue;
+            Object v = e.getValue();
+            if (v instanceof List) {
+                @SuppressWarnings("unchecked")
+                List<Object[]> list = (List<Object[]>) v;
+                out.addAll(list);
+            } else {
+                out.add((Object[]) v);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The row filing the lowest key in this index, skipping keys that carry a null
+     * component, or {@code null} when no key qualifies. SQL aggregates ignore nulls
+     * (MIN over an all-null column is null), so keys with a null component -- which
+     * sort lowest -- are stepped over rather than answered. The row is read straight
+     * out of the index's stored entry, which holds the original row array, so the
+     * value a caller reads from it is the one the column stores, not the key's
+     * normalized form: a numeric keeps its declared scale instead of the comparison
+     * form {@link #normalize} reduces it to.
+     *
+     * <p>Visibility is the caller's business: the mirror holds every row in storage,
+     * which includes other sessions' uncommitted inserts, so a caller that owes a
+     * reader an older view must fall back rather than read here. The caller also
+     * needs an index faithful to the reader's view of storage, which it checks
+     * before asking -- the mirror is kept in lockstep with {@code put} and the
+     * removal paths, so when no other session holds uncommitted work on the
+     * relation it shows exactly what a READ COMMITTED reader sees.
+     *
+     * @return the row with the lowest non-null key, or {@code null}
+     */
+    public Object[] firstRow() {
+        ensureOrdered();
+        for (Map.Entry<IndexKey, Object> e : ordered.entrySet()) {
+            if (e.getKey().hasNullComponent()) continue;
+            return soleRow(e.getValue());
+        }
+        return null;
+    }
+
+    /**
+     * The row filing the highest key in this index, skipping null-component keys,
+     * or {@code null} when no key qualifies. Same contract as {@link #firstRow()}
+     * read from the top of the order instead of the bottom.
+     *
+     * @return the row with the highest non-null key, or {@code null}
+     */
+    public Object[] lastRow() {
+        ensureOrdered();
+        for (Map.Entry<IndexKey, Object> e : ordered.descendingMap().entrySet()) {
+            if (e.getKey().hasNullComponent()) continue;
+            return soleRow(e.getValue());
+        }
+        return null;
+    }
+
+    /** A mirror entry holds one row, or a list of rows under one shared key. */
+    private Object[] soleRow(Object value) {
+        if (value instanceof List) {
+            @SuppressWarnings("unchecked")
+            List<Object[]> list = (List<Object[]>) value;
+            return list.isEmpty() ? null : list.get(0);
+        }
+        return (Object[]) value;
+    }
+
+    /**
+     * The row filing the lowest key inside the given span, skipping null-component keys,
+     * or {@code null} when no key in the span qualifies. The span is expressed exactly as
+     * {@link #rangeScan} expresses it -- bound arrays of the key's width, already in the
+     * form the column stores; a null side means unbounded in that direction. Unlike
+     * {@code rangeScan} this never materializes the span: it steps the skip list to the
+     * span's floor (or its ceiling, for the last row) and reads one entry.
+     *
+     * <p>Same visibility contract as {@link #firstRow()}: the mirror holds storage, the
+     * caller owns what its session may see.
+     *
+     * @param first true for the lowest key in the span, false for the highest
+     * @return the row at that extreme, or {@code null}
+     */
+    public Object[] extremeRowInSpan(boolean first, Object[] lower, boolean lowerInclusive,
+                                     Object[] upper, boolean upperInclusive) {
+        ensureOrdered();
+        ConcurrentSkipListMap<IndexKey, Object> map = ordered;
+        IndexKey lo = lower == null ? null : makeKey(lower);
+        IndexKey hi = upper == null ? null : makeKey(upper);
+        // A span whose bounds cross matches nothing, and so does one whose ends meet
+        // exclusively; the skip list would refuse to build it anyway.
+        if (lo != null && hi != null) {
+            int cmp = lo.compareTo(hi);
+            if (cmp > 0 || (cmp == 0 && (!lowerInclusive || !upperInclusive))) return null;
+        }
+        SortedMap<IndexKey, Object> span;
+        if (lo == null && hi == null) {
+            span = first ? map : map.descendingMap();
+        } else if (lo == null) {
+            span = first ? map.headMap(hi, upperInclusive)
+                         : map.headMap(hi, upperInclusive).descendingMap();
+        } else if (hi == null) {
+            span = first ? map.tailMap(lo, lowerInclusive)
+                         : map.tailMap(lo, lowerInclusive).descendingMap();
+        } else {
+            span = first ? map.subMap(lo, lowerInclusive, hi, upperInclusive)
+                         : map.subMap(lo, lowerInclusive, hi, upperInclusive).descendingMap();
+        }
+        for (Map.Entry<IndexKey, Object> e : span.entrySet()) {
+            if (e.getKey().hasNullComponent()) continue;
+            return soleRow(e.getValue());
+        }
+        return null;
     }
 
     private IndexKey makeKey(Object[] keyValues) {
@@ -279,13 +493,70 @@ public class TableIndex {
     }
 
     /**
-     * Index key: a tuple of normalized values with proper equals/hashCode.
+     * Index key: a tuple of normalized values with proper equals/hashCode. Also ordered,
+     * so the range scan can walk a sorted span of the index; the order follows the
+     * comparison the normalized forms already embody (numbers by value, timestamps by
+     * instant, text by character).
      */
-        public static final class IndexKey {
+        public static final class IndexKey implements Comparable<IndexKey> {
         public final Object[] values;
 
         public IndexKey(Object[] values) {
             this.values = values;
+        }
+
+        @Override
+        public int compareTo(IndexKey other) {
+            int width = Math.min(values.length, other.values.length);
+            for (int i = 0; i < width; i++) {
+                int c = compareValues(values[i], other.values[i]);
+                if (c != 0) return c;
+            }
+            return values.length - other.values.length;
+        }
+
+        /**
+         * The order of two normalized key components. NULL sorts lowest — it is excluded
+         * from range results anyway, so its place in the order only has to be fixed. NaN
+         * sorts above every number including infinity, matching PostgreSQL's numeric
+         * ordering. Mixed numeric forms (a BigDecimal beside a Double kept for NaN or
+         * infinity) compare by double value, which is exact for the normalized integers
+         * and correct for the specials.
+         */
+        static int compareValues(Object a, Object b) {
+            if (a == null && b == null) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            if (a instanceof BigDecimal && b instanceof BigDecimal) {
+                return ((BigDecimal) a).compareTo((BigDecimal) b);
+            }
+            if (a instanceof Number && b instanceof Number) {
+                double da = ((Number) a).doubleValue();
+                double db = ((Number) b).doubleValue();
+                if (Double.isNaN(da)) return Double.isNaN(db) ? 0 : 1;
+                if (Double.isNaN(db)) return -1;
+                return Double.compare(da, db);
+            }
+            if (a instanceof String && b instanceof String) {
+                return ((String) a).compareTo((String) b);
+            }
+            if (a instanceof Comparable) {
+                @SuppressWarnings("unchecked")
+                Comparable<Object> ca = (Comparable<Object>) a;
+                if (a.getClass() == b.getClass()) return ca.compareTo(b);
+            }
+            // Different families in one key column cannot arise from a single column's
+            // storage, but the order still has to be total for the skip list: fall back
+            // to the class name, deterministic within one JVM.
+            return a.getClass().getName().compareTo(b.getClass().getName());
+        }
+
+        /** Whether any component is null, which no range predicate can match. */
+        private boolean hasNullComponent() {
+            for (Object v : values) {
+                if (v == null) return true;
+            }
+            return false;
         }
 
         @Override

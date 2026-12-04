@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Value formatting for text-mode PgWire transmission,
@@ -15,6 +17,8 @@ import java.util.List;
  */
 class PgWireValueFormatter {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(PgWireValueFormatter.class);
     /** extra_float_digits governs how many digits float4/float8 output carries. */
     static int extraFloatDigits(GucSettings guc) {
         if (guc == null) return 1;
@@ -97,7 +101,7 @@ class PgWireValueFormatter {
                     try {
                         java.time.ZoneId zone = java.time.ZoneId.of(tz);
                         odt = odt.atZoneSameInstant(zone).toOffsetDateTime();
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) { LOG.debug("value formatting: unknown session zone '{}' kept as-is", tz, ignored); }
                 }
             }
             String datestyle = guc != null ? guc.get("datestyle") : "ISO, MDY";

@@ -66,7 +66,7 @@ class CatalogueTextAndRuleLifecycleTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -6201,7 +6201,7 @@ class CatalogueTextAndRuleLifecycleTest {
     private static Connection otherSession() throws SQLException {
         Connection other = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         other.setAutoCommit(true);
         return other;
     }

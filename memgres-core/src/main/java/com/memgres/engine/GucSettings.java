@@ -2,6 +2,8 @@ package com.memgres.engine;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * GUC (Grand Unified Configuration) settings manager.
@@ -17,6 +19,8 @@ import java.util.concurrent.TimeUnit;
  */
 public class GucSettings {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(GucSettings.class);
     /**
      * The configuration parameters memgres carries.
      * Columns: name | boot value | vartype | context | category | unit | min_val | max_val |
@@ -324,8 +328,8 @@ public class GucSettings {
             {"seq_page_cost", "1", "real", "user", "Query Tuning / Planner Cost Constants", null, "0", "1.79769e+308", null, "Sets the planner's estimate of the cost of a sequentially fetched disk page."},
             {"serializable_buffers", "32", "integer", "postmaster", "Resource Usage / Memory", "8kB", "16", "131072", null, "Sets the size of the dedicated buffer pool used for the serializable transaction cache."},
             {"server_encoding", "UTF8", "string", "internal", "Preset Options", null, null, null, null, "Shows the server (database) character set encoding."},
-            {"server_version", "18.0", "string", "internal", "Preset Options", null, null, null, null, "Shows the server version."},
-            {"server_version_num", "180000", "integer", "internal", "Preset Options", null, "180000", "180000", null, "Shows the server version as an integer."},
+            {"server_version", "18.7", "string", "internal", "Preset Options", null, null, null, null, "Shows the server version."},
+            {"server_version_num", "180007", "integer", "internal", "Preset Options", null, "180007", "180007", null, "Shows the server version as an integer."},
             {"session_preload_libraries", "", "string", "superuser", "Client Connection Defaults / Shared Library Preloading", null, null, null, null, "Lists shared libraries to preload into each backend."},
             {"session_replication_role", "origin", "enum", "superuser", "Client Connection Defaults / Statement Behavior", null, null, null, "origin,replica,local", "Sets the session's behavior for triggers and rewrite rules."},
             {"shared_buffers", "16384", "integer", "postmaster", "Resource Usage / Memory", "8kB", "16", "1073741823", null, "Sets the number of shared memory buffers used by the server."},
@@ -1371,19 +1375,19 @@ public class GucSettings {
         try {
             long v = Long.parseLong(value);
             return v; // plain integers are milliseconds
-        } catch (NumberFormatException ignored) {}
+        } catch (NumberFormatException ignored) { LOG.debug("guc: '{}' not a plain integer, trying unit suffix", value, ignored); }
         // Try with unit suffix
         value = value.toLowerCase(java.util.Locale.ROOT);
         if (value.endsWith("ms")) {
-            try { return Long.parseLong(value.substring(0, value.length() - 2).trim()); } catch (NumberFormatException ignored) {}
+            try { return Long.parseLong(value.substring(0, value.length() - 2).trim()); } catch (NumberFormatException ignored) { LOG.debug("guc: unit-suffix parse failed for '{}'", value, ignored); }
         } else if (value.endsWith("s")) {
-            try { return TimeUnit.SECONDS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) {}
+            try { return TimeUnit.SECONDS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) { LOG.debug("guc: unit-suffix parse failed for '{}'", value, ignored); }
         } else if (value.endsWith("min")) {
-            try { return TimeUnit.MINUTES.toMillis(Long.parseLong(value.substring(0, value.length() - 3).trim())); } catch (NumberFormatException ignored) {}
+            try { return TimeUnit.MINUTES.toMillis(Long.parseLong(value.substring(0, value.length() - 3).trim())); } catch (NumberFormatException ignored) { LOG.debug("guc: unit-suffix parse failed for '{}'", value, ignored); }
         } else if (value.endsWith("h")) {
-            try { return TimeUnit.HOURS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) {}
+            try { return TimeUnit.HOURS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) { LOG.debug("guc: unit-suffix parse failed for '{}'", value, ignored); }
         } else if (value.endsWith("d")) {
-            try { return TimeUnit.DAYS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) {}
+            try { return TimeUnit.DAYS.toMillis(Long.parseLong(value.substring(0, value.length() - 1).trim())); } catch (NumberFormatException ignored) { LOG.debug("guc: unit-suffix parse failed for '{}'", value, ignored); }
         }
         return -1; // unparseable, treat as no timeout
     }

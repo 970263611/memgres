@@ -41,7 +41,7 @@ class Round13MvccGapsTest {
     private static Connection newConn() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

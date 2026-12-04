@@ -5,12 +5,16 @@ import com.memgres.engine.util.Cols;
 import com.memgres.engine.parser.ast.*;
 
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Resolves FROM clauses and JOIN operations for SELECT, UPDATE, and DELETE statements.
  * Delegates to FromFunctionResolver for set-returning functions and FromJoinExecutor for joins.
  */
 class FromResolver {
+
+    private static final Logger LOG = LoggerFactory.getLogger(FromResolver.class);
     final AstExecutor executor;
     final FromFunctionResolver functionResolver;
     final FromJoinExecutor joinExecutor;
@@ -1885,7 +1889,7 @@ class FromResolver {
             }
             // Check system catalogs
             boolean userTableExists = false;
-            try { executor.resolveTable(schemaName, tableRef.table()); userTableExists = true; } catch (MemgresException ignored) {}
+            try { executor.resolveTable(schemaName, tableRef.table()); userTableExists = true; } catch (MemgresException ignored) { LOG.debug("relation probe: {}.{} not a user table, trying catalog", schemaName, tableRef.table(), ignored); }
             if (!userTableExists && SystemCatalog.isSystemCatalog(tableRef.schema(), tableRef.table())) {
                 recordCatalogReadLock(tableRef.schema(), tableRef.table());
                 Table catalogTable = executor.systemCatalog.resolve(tableRef.schema(), tableRef.table(), executor.session);
@@ -2896,6 +2900,647 @@ class FromResolver {
                 ? "join expression" : "table";
     }
 
+    // ------------------------------------------------------------------
+    // SELECT count(*) fast path
+    // ------------------------------------------------------------------
+
+    /**
+     * Answer {@code SELECT count(*)} (and {@code count(1)}) over one plain relation without
+     * materialising a row context per row.
+     *
+     * <p>Why: the ordinary path wraps every row in a {@link RowContext} and hands the list to the
+     * aggregate evaluator, which only asks it for its size when nothing filters or groups. On a
+     * 20,000-row relation that costs roughly three times what PostgreSQL spends per count, and
+     * dashboards that poll {@code count(*)} pay it on every poll. The count itself is the number
+     * of rows the reader may see, which is settled by exactly the machinery the ordinary path
+     * runs: this method reuses the same privilege checks, the same lock, the same SSI note, and a
+     * row-level version of the same uncommitted-work adjustment, so it can only return the number
+     * the ordinary path would have returned -- never a different one.
+     *
+     * <p>Eligibility is deliberately narrow; anything outside it returns {@code null} and the
+     * ordinary path runs unchanged:
+     * <ul>
+     *   <li>no WITH, no pushed qualification, no read-as pull-up (their side effects would be
+     *       skipped),</li>
+     *   <li>one plain relation in FROM -- no joins, no derived tables, no alias list, no
+     *       ONLY-over-inheritance (partitions and inheritance children make row storage and ONLY
+     *       semantics subtle; the ordinary path answers those),</li>
+     *   <li>no WHERE, GROUP BY, HAVING, DISTINCT, window, ORDER BY, LIMIT or OFFSET (ORDER BY is
+     *       refused rather than ignored: {@code ORDER BY id} over a bare aggregate is an error in
+     *       PostgreSQL, and only the ordinary path reports it),</li>
+     *   <li>the select list is exactly one {@code count(*)} or {@code count(1)},</li>
+     *   <li>the relation is a stored user table with row-level security off (RLS filters rows by
+     *       evaluating policies; the ordinary path does that).</li>
+     * </ul>
+     *
+     * <p>Visibility, per isolation level:
+     * <ul>
+     *   <li>REPEATABLE READ / SERIALIZABLE with a snapshot already built: the snapshot list is
+     *       maintained in place by every write of the owning session and by every writer that
+     *       hides its rows from other sessions' snapshots, so its size is the exact visible
+     *       count -- one list-length read.</li>
+     *   <li>READ COMMITTED (or before any snapshot exists): rows live in the relation's storage
+     *       minus other sessions' uncommitted inserts, plus their uncommitted deletes (which the
+     *       deleting session removed from storage). Updates and this session's own uncommitted
+     *       work are already reflected in storage, so only the insert/delete sets are applied.</li>
+     * </ul>
+     *
+     * <p>The errors a caller can see are the ones the ordinary path raises in the same order:
+     * wrong catalog, missing relation, no USAGE on the schema, no SELECT on the table. A relation
+     * this method is not allowed to answer for (view, catalog, CTE, foreign table) yields
+     * {@code null} instead of an answer, never a different answer.
+     *
+     * @return the single-row count result, or {@code null} to run the ordinary path.
+     */
+    QueryResult countStarFastPath(SelectStmt stmt) {
+        if (stmt.withClauses() != null && !stmt.withClauses().isEmpty()) return null;
+        // Inside a pushed qualification or a read-as pull-up the ordinary path carries state this
+        // shortcut knows nothing about, so it declines rather than answer from the wrong scope.
+        if (qualifyingQuery != null || derivedRelation != null) return null;
+        // A query without FROM answers from constants alone; from() is null there, and so are
+        // most clause lists -- every access below is null-safe because null and empty mean the
+        // same thing throughout this grammar. A FROM item may be a subquery the plan would
+        // otherwise materialize row by row; when that subquery is a plain pass-through over
+        // one relation it dissolves to the relation itself and the shortcut answers that.
+        if (stmt.from() == null || stmt.from().size() != 1) return null;
+        SelectStmt.TableRef tableRef = dissolveCountSource(stmt.from().get(0));
+        if (tableRef == null) return null;
+        if (stmt.where() != null
+                || (stmt.groupBy() != null && !stmt.groupBy().isEmpty())
+                || (stmt.groupingSets() != null && !stmt.groupingSets().isEmpty())
+                || stmt.having() != null
+                || stmt.distinct()
+                || (stmt.windowDefs() != null && !stmt.windowDefs().isEmpty())
+                || (stmt.orderBy() != null && !stmt.orderBy().isEmpty())
+                || stmt.limit() != null || stmt.offset() != null
+                // A row lock locks rows, and a bare aggregate names no row; PostgreSQL refuses
+                // the statement, and only the ordinary plan carries that refusal.
+                || stmt.lockClause() != null) {
+            return null;
+        }
+        if (stmt.targets() == null || stmt.targets().size() != 1) return null;
+        if (!(stmt.targets().get(0).expr() instanceof FunctionCallExpr fn)) return null;
+        if (!"count".equalsIgnoreCase(fn.name()) || fn.distinct()) return null;
+        // FILTER and an aggregate-internal ORDER BY change what the aggregate counts; only the
+        // ordinary evaluator knows how, so anything carrying them stays on the ordinary path.
+        if (fn.filter() != null || fn.orderBy() != null) return null;
+        if (fn.star) {
+            return countStarOverTable(tableRef, stmt.targets().get(0).alias(), fn);
+        }
+        // count(1) is answered the same way: one argument, the literal 1, nothing else.
+        List<Expression> args = fn.args();
+        if (args == null || args.size() != 1
+                || !(args.get(0) instanceof Literal lit)
+                || lit.literalType() != Literal.LiteralType.INTEGER
+                || !"1".equals(lit.value())) {
+            return null;
+        }
+        return countStarOverTable(tableRef, stmt.targets().get(0).alias(), fn);
+    }
+
+    /**
+     * Reduce a FROM item to the plain relation the count shortcut can answer over, or
+     * {@code null} when the shape is not one the shortcut may stand in for.
+     *
+     * <p>A subquery dissolves when it is a pass-through: a single relation, no WITH, no
+     * WHERE or grouping or having or DISTINCT or window or ordering or limit or offset or
+     * lock, not a join expression, and a select list whose expressions cannot change how
+     * many rows come back. Projection never changes a row count, so literals, columns,
+     * wildcards, casts and plain arithmetic dissolve; anything with the power to alter
+     * the count -- aggregate and window calls, scalar function calls (which may be
+     * aggregates in disguise or may fail mid-plan in ways the ordinary path must report
+     * with its own context), subqueries, CASE, field access -- declines instead. Nesting
+     * dissolves one level at a time: {@code FROM (SELECT * FROM (SELECT ... ) a) b}
+     * unwinds to the innermost relation or refuses.
+     *
+     * <p>The alias and column-alias list of the dissolved layers are deliberately
+     * discarded: the shortcut answers count(*) only, and no column of the subquery is
+     * reachable from the rest of the statement, so nothing can observe the loss. Errors
+     * keep the inner relation's name, which is the one the ordinary path would raise.
+     */
+    private SelectStmt.TableRef dissolveCountSource(SelectStmt.FromItem item) {
+        if (item instanceof SelectStmt.TableRef tr) return tr;
+        if (!(item instanceof SelectStmt.SubqueryFrom sub)) return null;
+        if (!(sub.subquery instanceof SelectStmt inner)) return null;
+        if (inner.joinExpression()) return null;
+        if (inner.withClauses() != null && !inner.withClauses().isEmpty()) return null;
+        if (inner.where() != null
+                || (inner.groupBy() != null && !inner.groupBy().isEmpty())
+                || (inner.groupingSets() != null && !inner.groupingSets().isEmpty())
+                || inner.having() != null
+                || inner.distinct()
+                || (inner.windowDefs() != null && !inner.windowDefs().isEmpty())
+                || (inner.orderBy() != null && !inner.orderBy().isEmpty())
+                || inner.limit() != null || inner.offset() != null
+                || inner.lockClause() != null) {
+            return null;
+        }
+        if (inner.from() == null || inner.from().size() != 1) return null;
+        if (inner.targets() != null) {
+            for (SelectStmt.SelectTarget target : inner.targets()) {
+                if (!rowCountPreserving(target.expr())) return null;
+            }
+        }
+        return dissolveCountSource(inner.from().get(0));
+    }
+
+    /**
+     * Whether projecting this expression keeps the subquery's row count untouched. A
+     * whitelist, not a blacklist: the unknown expression is the one that might hide a
+     * call with set-returning or aggregate behavior, and only the ordinary plan knows
+     * how to run it.
+     */
+    private static boolean rowCountPreserving(Expression e) {
+        if (e == null) return true;
+        if (e instanceof Literal || e instanceof ColumnRef || e instanceof WildcardExpr
+                || e instanceof ParamRef) {
+            return true;
+        }
+        if (e instanceof CastExpr cast) return rowCountPreserving(cast.expr());
+        if (e instanceof BinaryExpr bin) {
+            return rowCountPreserving(bin.left()) && rowCountPreserving(bin.right());
+        }
+        if (e instanceof UnaryExpr un) return rowCountPreserving(un.operand());
+        return false;
+    }
+
+    /**
+     * Every eligibility step the aggregate fast paths share, run in the order the ordinary
+     * plan runs them so the errors a client can see are identical: wrong catalog, missing
+     * relation, no USAGE on the schema, no SELECT on the table. Anything this path is not
+     * allowed to answer for (CTE, view, foreign table, column alias list, inheritance,
+     * partitioning, row-level security) yields {@code null} and the ordinary path answers.
+     *
+     * @return the resolved relation, or {@code null} to decline
+     */
+    private Table resolveFastPathRelation(SelectStmt.TableRef tableRef) {
+        rejectOtherCatalog(tableRef);
+        if (lookupCteFor(tableRef) != null) return null;
+        if (viewFor(tableRef) != null) return null;
+        String schemaName = tableRef.schema() != null ? tableRef.schema() : executor.defaultSchema();
+        boolean userQualified = tableRef.schema() != null;
+        refuseForeignTable(schemaName, tableRef.table());
+        // The empty-search_path refusal, in the same words the ordinary path uses: an unqualified
+        // name has nowhere to stand when the path names nothing but the implicitly searched ones.
+        if (!userQualified && executor.session != null) {
+            String sp = executor.session.getGucSettings().get("search_path");
+            if (sp != null) {
+                boolean hasEntries = false;
+                for (String part : sp.split(",")) {
+                    String s = part.trim().replace("\"", "").replace("'", "");
+                    if (!s.isEmpty() && !s.equals("$user")) { hasEntries = true; break; }
+                }
+                if (!hasEntries && !implicitlySearchedSchemaHolds(tableRef.table())) {
+                    throw new MemgresException("relation \"" + tableRef.table() + "\" does not exist", "42P01");
+                }
+            }
+        }
+        boolean userTableExists = false;
+        try {
+            executor.resolveTable(schemaName, tableRef.table(), userQualified);
+            userTableExists = true;
+        } catch (MemgresException ignored) { LOG.debug("relation probe: {}.{} not a user table, trying catalog", schemaName, tableRef.table(), ignored); }
+        if (!userTableExists) {
+            // Catalog relations are built on demand and change with what the reader holds; the
+            // ordinary path answers those, so it keeps them.
+            // The check takes the name as written, the way the ordinary branch passes it: an
+            // unqualified pg_opclass resolves through search_path, not the default schema.
+            if (SystemCatalog.isSystemCatalog(tableRef.schema(), tableRef.table())) return null;
+            executor.resolveTable(schemaName, tableRef.table(), userQualified); // throws 42P01
+            return null;
+        }
+        Table table = executor.resolveTable(schemaName, tableRef.table(), userQualified);
+        executor.checkSchemaPrivilege("USAGE", schemaName);
+        executor.checkTablePrivilege("SELECT", schemaName, tableRef.table());
+        if (executor.session != null && executor.session.isInTransaction()) {
+            executor.database.acquireTableLock(schemaName + "." + tableRef.table(),
+                    "AccessShareLock", executor.session, false);
+        }
+        if (tableRef.columnAliases() != null && !tableRef.columnAliases().isEmpty()) return null;
+        // Inheritance and partitioning make row storage (and ONLY) subtle; the ordinary path
+        // answers those relations, this one answers only a relation that stores all its rows.
+        if ((table.getChildren() != null && !table.getChildren().isEmpty())
+                || (table.getPartitions() != null && !table.getPartitions().isEmpty())) {
+            return null;
+        }
+        // RLS filters rows by evaluating policies per row; only the ordinary path does that.
+        if (table.isRlsEnabled()) return null;
+        return table;
+    }
+
+    /**
+     * A bare min(column) or max(column) over one plain relation, answered from the lowest or
+     * highest entry of a single-column index instead of reading every row into a context.
+     *
+     * <p>The shape this answers is the one count takes -- no WITH, no join, no grouping,
+     * no window, no ordering, no limit, no lock clause, no DISTINCT, no FILTER, no
+     * aggregate-internal ORDER BY -- with a WHERE that is either absent or consists only
+     * of range predicates over the aggregated column itself (see
+     * {@link #minMaxWhereBounds}), plus these two extra conditions:
+     *
+     * <ul>
+     *   <li>The argument is an unqualified column name. Qualified names go through alias
+     *       resolution whose errors the ordinary path owns; a fast path guessing at them
+     *       could answer a query the ordinary path would refuse.</li>
+     *   <li>The column is indexed by a single-column index of a range-comparable type.
+     *       Text is excluded: the index orders by Java code point, a collation the client
+     *       may not share, so the "smallest" text value could differ from the one the
+     *       ordinary evaluator returns.</li>
+     * </ul>
+     *
+     * <p>Isolation is stricter than count needs. A snapshot transaction (repeatable read or
+     * serializable) declines outright -- the index shows the live relation, not the one at
+     * the snapshot, and rebuilding the answer from the snapshot is the ordinary path's job.
+     * Under READ COMMITTED the path also declines when any other session holds uncommitted
+     * work on the relation -- inserts, deletes, and updates alike (an update can carry its
+     * row across keys, which bends a bounded minimum or maximum just as an insert or
+     * delete would). This session's own uncommitted work needs no check, because the
+     * engine keeps it in storage (and the mirror) already, which is exactly what this
+     * session must see. The privileges, locks and error order are the shared eligibility
+     * checks, the same ones count runs.
+     *
+     * @return the single-row min/max result, or {@code null} to run the ordinary path.
+     */
+    QueryResult minMaxFastPath(SelectStmt stmt) {
+        if (stmt.withClauses() != null && !stmt.withClauses().isEmpty()) return null;
+        if (qualifyingQuery != null || derivedRelation != null) return null;
+        if (stmt.from() == null || stmt.from().size() != 1
+                || !(stmt.from().get(0) instanceof SelectStmt.TableRef tableRef)) {
+            return null;
+        }
+        if ((stmt.groupBy() != null && !stmt.groupBy().isEmpty())
+                || (stmt.groupingSets() != null && !stmt.groupingSets().isEmpty())
+                || stmt.having() != null
+                || stmt.distinct()
+                || (stmt.windowDefs() != null && !stmt.windowDefs().isEmpty())
+                || (stmt.orderBy() != null && !stmt.orderBy().isEmpty())
+                || stmt.limit() != null || stmt.offset() != null
+                || stmt.lockClause() != null) {
+            return null;
+        }
+        if (stmt.targets() == null || stmt.targets().size() != 1) return null;
+        if (!(stmt.targets().get(0).expr() instanceof FunctionCallExpr fn)) return null;
+        boolean wantMin = "min".equalsIgnoreCase(fn.name());
+        boolean wantMax = "max".equalsIgnoreCase(fn.name());
+        if ((!wantMin && !wantMax) || fn.distinct()) return null;
+        // FILTER and an aggregate-internal ORDER BY change what the aggregate reads.
+        if (fn.filter() != null || fn.orderBy() != null) return null;
+        // Only an unqualified column name: qualifier resolution belongs to the ordinary path.
+        if (fn.args() == null || fn.args().size() != 1
+                || !(fn.args().get(0) instanceof ColumnRef colRef)
+                || colRef.schema != null || colRef.table != null) {
+            return null;
+        }
+        return minMaxOverTable(tableRef, colRef, wantMin, stmt.targets().get(0).alias(), stmt.where());
+    }
+
+    /** The indexed minimum or maximum, wrapped as the result the plan would build. */
+    private QueryResult minMaxOverTable(SelectStmt.TableRef tableRef, ColumnRef colRef,
+                                        boolean wantMin, String targetAlias, Expression where) {
+        Table table = resolveFastPathRelation(tableRef);
+        if (table == null) return null;
+        // An unknown column is the ordinary path's error to raise (42703, with the statement
+        // context it gathers); decline and let it.
+        int colIdx;
+        try {
+            colIdx = table.getColumnIndex(colRef.column);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (colIdx < 0 || colIdx >= table.getColumns().size()) return null;
+        Column srcColumn = table.getColumns().get(colIdx);
+        // The index orders the way the answer must compare; text does not qualify.
+        if (!rangeProbeableType(srcColumn.getType())) return null;
+        TableIndex chosen = null;
+        for (TableIndex idx : table.getIndexes().values()) {
+            int[] cols = idx.getColumnIndices();
+            if (cols.length == 1 && cols[0] == colIdx
+                    && (chosen == null || (idx.isUnique() && !chosen.isUnique()))) {
+                chosen = idx;
+            }
+        }
+        if (chosen == null) return null;
+
+        // A WHERE the bounds cannot answer exactly is the ordinary path's to run; a clause
+        // that only names some other column is row selection this shortcut does not do.
+        MinMaxBounds bounds = null;
+        if (where != null) {
+            String alias = tableRef.alias() != null ? tableRef.alias() : tableRef.table();
+            bounds = minMaxWhereBounds(where, table, alias, srcColumn);
+            if (bounds == null) return null;
+        }
+
+        String schemaName = tableRef.schema() != null ? tableRef.schema() : executor.defaultSchema();
+        String schemaTableKey = schemaName + "." + tableRef.table();
+        Session currentSession = executor.session;
+        if (currentSession != null) {
+            currentSession.trackSsiRead(schemaTableKey);
+            if (currentSession.isInTransaction()) {
+                String isolation = currentSession.getEffectiveIsolationLevel();
+                // A snapshot transaction reads the relation as it stood at the snapshot; the
+                // index shows it as it stands now. The ordinary path answers from the snapshot.
+                if ("repeatable read".equals(isolation) || "serializable".equals(isolation)) {
+                    return null;
+                }
+                // A snapshot already taken (whatever the level says now) has the same problem.
+                if (currentSession.hasRRSnapshot(schemaTableKey)) return null;
+            }
+            // Another session's uncommitted work breaks the mirror's faithfulness to what
+            // this reader must see (see the class comment for the direction each breaks):
+            // inserts and deletes bend an unbounded extreme, and an update can carry its
+            // row across keys, so a bounded one bends too.
+            Database db = executor.database;
+            if (db != null) {
+                for (Session other : db.getActiveSessions()) {
+                    if (other == currentSession || !other.isInTransaction()) continue;
+                    if (!other.getUncommittedInserts(schemaTableKey).isEmpty()
+                            || !other.getUncommittedDeletes(schemaTableKey).isEmpty()
+                            || !other.getUncommittedUpdates(schemaTableKey).isEmpty()) {
+                        return null;
+                    }
+                }
+            }
+        }
+
+        Object[] row;
+        if (bounds != null) {
+            if (bounds.inValues != null) {
+                row = rowAtInExtreme(bounds.inValues, chosen, srcColumn.getType(), wantMin);
+            } else {
+                Object[] lower = bounds.lower == null ? null : new Object[]{bounds.lower};
+                Object[] upper = bounds.upper == null ? null : new Object[]{bounds.upper};
+                row = chosen.extremeRowInSpan(wantMin, lower, bounds.lowerInclusive,
+                        upper, bounds.upperInclusive);
+            }
+        } else {
+            row = wantMin ? chosen.firstRow() : chosen.lastRow();
+        }
+        Object value = row == null ? null : row[colIdx];
+        // The result column keeps the source column's type -- min(int) is int, min(numeric)
+        // is numeric -- and the label the plan builds: the statement's alias or the bare name.
+        String label = targetAlias != null && !targetAlias.isEmpty()
+                ? targetAlias : (wantMin ? "min" : "max");
+        Column column = new Column(label, srcColumn.getType(), true, false, null);
+        return QueryResult.select(Collections.singletonList(column),
+                Collections.singletonList(new Object[]{value}));
+    }
+
+    /**
+     * The row holding the smallest (or largest) aggregated value among the exact keys an
+     * IN list names, or {@code null} when none of the keys is filed. The values are the
+     * WHERE's own literals already coerced to the column's storage form; they are ORDERED
+     * by their normalized form (the order the index compares in) but PROBED as written,
+     * because the index's hash lookup matches the stored key only against the one
+     * normalization a freshly coerced value goes through -- re-normalizing an already
+     * normalized numeric strips a scale the stored key never lost, and the lookup would
+     * miss. All rows under one key carry the same column value, so the first row found
+     * is the answer, not merely a candidate.
+     */
+    private Object[] rowAtInExtreme(List<Object> values, TableIndex idx, DataType type,
+                                    boolean wantMin) {
+        List<Object> sorted = new ArrayList<>(values);
+        try {
+            sorted.sort((a, b) -> ((Comparable<Object>) TableIndex.normalize(a, type))
+                    .compareTo(TableIndex.normalize(b, type)));
+        } catch (ClassCastException e) {
+            return null; // incomparable forms: let the ordinary path answer
+        }
+        if (!wantMin) java.util.Collections.reverse(sorted);
+        for (Object v : sorted) {
+            List<Object[]> rows = idx.findAll(new Object[]{v});
+            if (rows != null && !rows.isEmpty()) return rows.get(0);
+        }
+        return null;
+    }
+
+    /**
+     * The bounds a WHERE must give for the min/max shortcut to answer from the index,
+     * or {@code null} when any conjunct escapes it. Every conjunct must be a range
+     * predicate over the aggregated column itself -- {@code col op literal} for the four
+     * comparisons and equality (operands in either order), {@code col BETWEEN low AND
+     * high} (not negated, not symmetric), or {@code col IN (literals)} -- with multiple
+     * bounds merged to the tightest span. A conjunct naming another column, an OR (the
+     * flattener splits ANDs only), a negated or symmetric BETWEEN, a NOT IN, or a value
+     * that cannot reach the column's stored form all leave the clause to the ordinary
+     * path, which evaluates the WHERE row by row and cannot be outrun here.
+     *
+     * <p>The bound side a predicate contributes is kept tight: where the range probe of
+     * the ordinary plan deliberately keeps the loosest bound (a candidate set may be a
+     * superset, the WHERE still decides), this path answers instead of narrowing, so a
+     * second, tighter bound must win. An IN list excludes bounds on the same column and
+     * a second list, and respects the same value cap the probe uses.
+     */
+    private MinMaxBounds minMaxWhereBounds(Expression where, Table table, String alias,
+                                           Column column) {
+        MinMaxBounds b = new MinMaxBounds();
+        for (Expression pred : flattenAndPredicates(where)) {
+            if (pred instanceof BetweenExpr be) {
+                if (be.negated || be.symmetric) return null;
+                Object low = boundOnTarget(be.expr(), be.low(), table, alias, column);
+                Object high = boundOnTarget(be.expr(), be.high(), table, alias, column);
+                if (low == null || high == null) return null;
+                if (b.inValues != null) return null; // an IN already answers this column
+                if (!mergeBound(b, low, true, true, column)) return null;
+                if (!mergeBound(b, high, false, true, column)) return null;
+            } else if (pred instanceof InExpr in) {
+                if (in.negated) return null;
+                if (b.inValues != null || b.lower != null || b.upper != null) return null;
+                // Duplicates collapse on the normalized identity, the same identity the
+                // index keys by, so 7 and 7.0 probe once.
+                java.util.LinkedHashMap<Object, Object> byIdentity = new java.util.LinkedHashMap<>();
+                for (Expression value : in.values()) {
+                    Object v = boundOnTarget(in.expr(), value, table, alias, column);
+                    if (v == null) return null;
+                    byIdentity.putIfAbsent(TableIndex.normalize(v, column.getType()), v);
+                    if (byIdentity.size() > IN_PROBE_VALUE_CAP) return null;
+                }
+                b.inValues = new ArrayList<>(byIdentity.values());
+            } else if (pred instanceof BinaryExpr bin) {
+                Object v;
+                boolean flipped;
+                switch (bin.op()) {
+                    case GREATER_THAN: case GREATER_EQUAL:
+                    case LESS_THAN: case LESS_EQUAL:
+                    case EQUAL:
+                        ColumnRef left = columnRefOf(bin.left(), alias);
+                        if (left != null && sameColumn(left, column)) {
+                            v = boundValueOf(bin.right(), column);
+                            flipped = false;
+                        } else {
+                            ColumnRef right = columnRefOf(bin.right(), alias);
+                            if (right == null || !sameColumn(right, column)) return null;
+                            v = boundValueOf(bin.left(), column);
+                            flipped = true;
+                        }
+                        if (v == null) return null;
+                        if (b.inValues != null) return null; // an IN already answers this column
+                        break;
+                    default:
+                        return null; // != , arithmetic, LIKE, IS ... all row-selection shapes
+                }
+                switch (bin.op()) {
+                    case EQUAL:
+                        if (!mergeBound(b, v, true, true, column)) return null;
+                        if (!mergeBound(b, v, false, true, column)) return null;
+                        break;
+                    case GREATER_THAN:
+                        if (!mergeBound(b, v, !flipped, false, column)) return null;
+                        break;
+                    case GREATER_EQUAL:
+                        if (!mergeBound(b, v, !flipped, true, column)) return null;
+                        break;
+                    case LESS_THAN:
+                        if (!mergeBound(b, v, flipped, false, column)) return null;
+                        break;
+                    case LESS_EQUAL:
+                        if (!mergeBound(b, v, flipped, true, column)) return null;
+                        break;
+                    default:
+                        return null;
+                }
+            } else {
+                return null;
+            }
+        }
+        return b;
+    }
+
+    /** The bound value when {@code columnExpr} names the aggregated column, else null. */
+    private Object boundOnTarget(Expression columnExpr, Expression valueExpr,
+                                 Table table, String alias, Column column) {
+        ColumnRef ref = columnRefOf(columnExpr, alias);
+        if (ref == null || !sameColumn(ref, column)) return null;
+        return boundValueOf(valueExpr, column);
+    }
+
+    /** Whether the reference names the column the aggregate reads (name comparison). */
+    private static boolean sameColumn(ColumnRef ref, Column column) {
+        return ref.column() != null && ref.column().equalsIgnoreCase(column.getName());
+    }
+
+    /**
+     * Fold one bound into the span, keeping the tighter side. A new bound replaces the
+     * held one when it moves the edge inward, or when it sits on the same value but is
+     * exclusive (an open edge admits strictly fewer rows). Incomparable forms decline
+     * the whole clause rather than guess an order.
+     *
+     * @return false when the span cannot be kept (the caller declines)
+     */
+    private static boolean mergeBound(MinMaxBounds b, Object value, boolean lower,
+                                      boolean inclusive, Column column) {
+        Object norm = TableIndex.normalize(value, column.getType());
+        Integer cmp = null;
+        Object held = lower ? b.lower : b.upper;
+        if (held != null) {
+            try {
+                cmp = ((Comparable<Object>) TableIndex.normalize(held, column.getType()))
+                        .compareTo(norm);
+            } catch (ClassCastException e) {
+                return false;
+            }
+        }
+        boolean replace;
+        if (lower) {
+            // a lower edge moves inward when the new value is larger
+            replace = held == null || cmp < 0 || (cmp == 0 && !inclusive && b.lowerInclusive);
+            if (replace) {
+                b.lower = value;
+                b.lowerInclusive = inclusive;
+            }
+        } else {
+            // an upper edge moves inward when the new value is smaller
+            replace = held == null || cmp > 0 || (cmp == 0 && !inclusive && b.upperInclusive);
+            if (replace) {
+                b.upper = value;
+                b.upperInclusive = inclusive;
+            }
+        }
+        return true;
+    }
+
+    /** The span and exact keys a WHERE over the aggregated column gave. */
+    private static final class MinMaxBounds {
+        Object lower;
+        boolean lowerInclusive;
+        Object upper;
+        boolean upperInclusive;
+        List<Object> inValues;
+    }
+
+    /** The eligible relation's visible row count, wrapped as the result the plan would build. */
+    private QueryResult countStarOverTable(SelectStmt.TableRef tableRef, String targetAlias,
+                                           FunctionCallExpr fn) {
+        Table table = resolveFastPathRelation(tableRef);
+        if (table == null) return null;
+        String schemaName = tableRef.schema() != null ? tableRef.schema() : executor.defaultSchema();
+        String schemaTableKey = schemaName + "." + tableRef.table();
+        Session currentSession = executor.session;
+        long count;
+        if (currentSession != null) {
+            currentSession.trackSsiRead(schemaTableKey);
+            boolean inTx = currentSession.isInTransaction();
+            String isolation = inTx ? currentSession.getEffectiveIsolationLevel() : null;
+            boolean rrLike = "repeatable read".equals(isolation) || "serializable".equals(isolation);
+            if (inTx && rrLike && !currentSession.hasRRSnapshot(schemaTableKey)) {
+                // The relation is outside this transaction's snapshot: it was created after the
+                // snapshot was taken, so every row in it but this session's own is invisible --
+                // PostgreSQL answers a count over it with just the rows it wrote itself.
+                Set<Object[]> own = currentSession.getUncommittedInserts(schemaTableKey);
+                count = 0;
+                for (Object[] row : table.getRows()) {
+                    if (own.contains(row)) count++;
+                }
+            } else if (currentSession.hasRRSnapshot(schemaTableKey)) {
+                // ONLY is irrelevant here: a relation with no children stores every row itself.
+                count = currentSession.getRRSnapshot(schemaTableKey).size();
+            } else {
+                count = visibleRowCount(table, schemaTableKey, currentSession);
+            }
+        } else {
+            count = table.getRows().size();
+        }
+
+        // The result column is what the plan builds for count(*): the alias the statement wrote
+        // or PostgreSQL's own "count", typed int8 (bigint). Built directly here because the
+        // shared result-column path resolves a general expression's type from row bindings, and
+        // the count needs none of them -- its type is fixed by the function itself.
+        String label = targetAlias != null && !targetAlias.isEmpty() ? targetAlias : "count";
+        Column column = new Column(label, DataType.BIGINT, true, false, null);
+        return QueryResult.select(Collections.singletonList(column),
+                Collections.singletonList(new Object[]{count}));
+    }
+
+    /**
+     * The number of rows a READ COMMITTED reader sees in this relation: storage minus other
+     * sessions' uncommitted inserts, plus their uncommitted deletes, which the deleting session
+     * took out of storage. This session's own uncommitted work needs no adjustment -- the storage
+     * already shows it, which is exactly how {@link #applyMvccVisibility} treats it.
+     */
+    private long visibleRowCount(Table table, String schemaTableKey, Session currentSession) {
+        Set<Object[]> inserts = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<Object[]> deletes = new ArrayList<>();
+        Database db = executor.database;
+        if (db != null) {
+            for (Session other : db.getActiveSessions()) {
+                if (other == currentSession || !other.isInTransaction()) continue;
+                inserts.addAll(other.getUncommittedInserts(schemaTableKey));
+                deletes.addAll(other.getUncommittedDeletes(schemaTableKey));
+            }
+        }
+        long count = 0;
+        for (Object[] row : table.getRows()) {
+            if (!inserts.contains(row)) count++;
+        }
+        if (!deletes.isEmpty()) {
+            Set<Object[]> counted = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Object[] row : deletes) {
+                if (inserts.contains(row)) continue;       // inserted and deleted uncommitted: never visible
+                if (counted.add(row)) count++;             // deleted uncommitted: still visible, not in storage
+            }
+        }
+        return count;
+    }
+
     private List<RowContext> resolveTableRef(SelectStmt.TableRef tableRef) {
         return resolveTableRef(tableRef, null);
     }
@@ -3018,7 +3663,7 @@ class FromResolver {
             }
         }
         boolean userTableExists = false;
-        try { executor.resolveTable(schemaName, tableRef.table(), userQualified); userTableExists = true; } catch (MemgresException ignored) {}
+        try { executor.resolveTable(schemaName, tableRef.table(), userQualified); userTableExists = true; } catch (MemgresException ignored) { LOG.debug("relation probe: {}.{} not a user table, trying catalog", schemaName, tableRef.table(), ignored); }
         if (!userTableExists && SystemCatalog.isSystemCatalog(tableRef.schema(), tableRef.table())) {
             // A catalog relation named in a FROM clause is read like any other, and the read
             // takes an AccessShareLock the transaction holds. Noted before the relation is
@@ -3154,6 +3799,59 @@ class FromResolver {
      * be rebuilt from a lookup, and an uncommitted update to an indexed column has already moved
      * the row to its new key while the reader is still owed its old one.
      */
+    /**
+     * The index this WHERE would be probed with when the statement runs, or null when the read is
+     * a sequential scan.
+     *
+     * <p>EXPLAIN has to name the plan the executor will run, and the executor probes an index for
+     * a WHERE it can turn into keys. Mirrors {@link #indexProbe}'s decision -- the same guards
+     * (ONLY, inheritance, partitioning, snapshot visibility) and the same key extraction -- without
+     * executing anything, so the plan reports the scan the rows will actually come from rather
+     * than a sequential scan that names no index at all.</p>
+     */
+    TableIndex explainIndexChoice(SelectStmt.TableRef tableRef, Table table, Expression where,
+                                  Session session) {
+        if (table == null || table.getIndexes().isEmpty()) return null;
+        if (tableRef.only()) return null;
+        if (!table.getPartitions().isEmpty() || !table.getChildren().isEmpty()
+                || table.getParentTable() != null) return null;
+        Map<String, Object> equalities = collectEqualityKeys(tableRef, table, where);
+        if (equalities != null && !equalities.isEmpty()) {
+            TableIndex found = findServingIndex(table, equalities, true);
+            if (found == null) found = findServingIndex(table, equalities, false);
+            if (found != null) return found;
+        }
+        Map<String, RangeSpec> ranges = collectRangeKeys(tableRef, table, where);
+        if (ranges != null && !ranges.isEmpty()) {
+            List<Column> columns = table.getColumns();
+            for (TableIndex idx : table.getIndexes().values()) {
+                int[] colIndices = idx.getColumnIndices();
+                if (colIndices.length == 0) continue;
+                String first = columns.get(colIndices[0]).getName().toLowerCase(java.util.Locale.ROOT);
+                if (ranges.containsKey(first)) return idx;
+            }
+        }
+        return null;
+    }
+
+    /** The unique (then non-unique) index whose leading columns the equalities cover. */
+    private TableIndex findServingIndex(Table table, Map<String, Object> equalities, boolean unique) {
+        List<Column> columns = table.getColumns();
+        for (TableIndex idx : table.getIndexes().values()) {
+            if (idx.isUnique() != unique) continue;
+            int[] colIndices = idx.getColumnIndices();
+            if (colIndices.length == 0) continue;
+            boolean complete = true;
+            for (int colIndex : colIndices) {
+                if (colIndex < 0 || colIndex >= columns.size()) { complete = false; break; }
+                String name = columns.get(colIndex).getName().toLowerCase(java.util.Locale.ROOT);
+                if (!equalities.containsKey(name)) { complete = false; break; }
+            }
+            if (complete) return idx;
+        }
+        return null;
+    }
+
     private List<Object[]> indexProbe(SelectStmt.TableRef tableRef, Table table, Expression where,
                                       String schemaTableKey, Session session) {
         if (table.getIndexes().isEmpty()) return null;
@@ -3165,12 +3863,24 @@ class FromResolver {
         if (session != null && !indexReflectsWhatSessionMaySee(schemaTableKey, session)) return null;
 
         Map<String, Object> equalities = collectEqualityKeys(tableRef, table, where);
-        if (equalities == null || equalities.isEmpty()) return null;
+        if (equalities != null && !equalities.isEmpty()) {
+            List<Object[]> found = probeIndexes(table, equalities, true);
+            if (found == null) found = probeIndexes(table, equalities, false);
+            if (found != null) return found;
+        }
 
-        // A unique index answers with at most one row, so it is preferred where both would do.
-        List<Object[]> found = probeIndexes(table, equalities, true);
-        if (found == null) found = probeIndexes(table, equalities, false);
-        return found;
+        // The equality probe did not answer, but a comparison, a BETWEEN or an IN over an
+        // indexed column can still narrow the read: the ordered mirror of the index walks
+        // only the span the bounds name instead of the whole relation. As with the equality
+        // probe, the rows it hands back are candidates, and the WHERE the query carries
+        // still decides which of them answer — every predicate it skips here narrows by one
+        // conjunct only, so what comes back is a superset of the rows that qualify.
+        Map<String, RangeSpec> ranges = collectRangeKeys(tableRef, table, where);
+        if (ranges != null && !ranges.isEmpty()) {
+            List<Object[]> found = probeRangeIndexes(table, ranges);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /** Look up {@code equalities} in the table's unique or non-unique indexes, or null for none. */
@@ -3190,6 +3900,245 @@ class FromResolver {
             }
             if (!complete) continue;
             return idx.findAll(keyValues);
+        }
+        return null;
+    }
+
+    /**
+     * The bounds one column's comparison predicates name, as the query wrote them.
+     *
+     * <p>Three shapes are read: {@code col op literal} for the four comparison operators
+     * (with the operands in either order, the operator flipped when the literal is on the
+     * left), {@code col BETWEEN low AND high} as both bounds at once, and {@code col IN
+     * (literals)} as a list of exact values the hash map answers without any ordering at
+     * all. A column is read only while one shape holds; an IN beside a bound on the same
+     * column, or a bound the value could not be put into the column's storage form for,
+     * leaves the column unread and the clause to the scan. Nothing here decides whether a
+     * row qualifies — the probe narrows, the WHERE decides.
+     */
+    private Map<String, RangeSpec> collectRangeKeys(SelectStmt.TableRef tableRef, Table table,
+                                                    Expression where) {
+        String alias = tableRef.alias() != null ? tableRef.alias() : tableRef.table();
+        Map<String, RangeSpec> ranges = null;
+        for (Expression pred : flattenAndPredicates(where)) {
+            if (pred instanceof BetweenExpr) {
+                BetweenExpr be = (BetweenExpr) pred;
+                if (be.negated || be.symmetric) continue;
+                // BETWEEN carries both ends at once: low bounds below, high bounds above,
+                // both inclusive.
+                ranges = readBound(ranges, table, alias, be.expr(), be.low(), true, true);
+                if (ranges != null) {
+                    ranges = readBound(ranges, table, alias, be.expr(), be.high(), false, true);
+                }
+            } else if (pred instanceof InExpr) {
+                InExpr in = (InExpr) pred;
+                if (in.negated) continue;
+                ranges = readInList(ranges, table, alias, in.expr(), in.values());
+            } else if (pred instanceof BinaryExpr) {
+                BinaryExpr bin = (BinaryExpr) pred;
+                boolean lowerSide;
+                switch (bin.op()) {
+                    case GREATER_THAN: case GREATER_EQUAL: lowerSide = true; break;
+                    case LESS_THAN: case LESS_EQUAL: lowerSide = false; break;
+                    default: continue;
+                }
+                boolean inclusive = bin.op() == BinaryExpr.BinOp.GREATER_EQUAL
+                        || bin.op() == BinaryExpr.BinOp.LESS_EQUAL;
+                // col op value bounds below; value op col bounds above with the sense flipped.
+                ranges = readBound(ranges, table, alias, bin.left(), bin.right(),
+                        lowerSide, inclusive);
+                if (ranges != null) {
+                    ranges = readBound(ranges, table, alias, bin.right(), bin.left(),
+                            !lowerSide, inclusive);
+                }
+            }
+        }
+        return ranges;
+    }
+
+    /**
+     * Record one bound from {@code columnExpr comparableTo valueExpr}, or hand the column
+     * back unread. The first bound a column receives stands: a second bound of the same
+     * side would have to be compared to keep only the tighter one, and taking either
+     * leaves a superset — the loosest reading stays correct, so the simplest rule wins.
+     */
+    private Map<String, RangeSpec> readBound(Map<String, RangeSpec> ranges, Table table,
+                                             String alias, Expression columnExpr,
+                                             Expression valueExpr, boolean lower,
+                                             boolean inclusive) {
+        ColumnRef ref = columnRefOf(columnExpr, alias);
+        if (ref == null) return ranges;
+        Column column = columnOf(table, ref);
+        if (column == null || !rangeProbeableType(column.getType())) return ranges;
+        Object bound = boundValueOf(valueExpr, column);
+        if (bound == null) return ranges;
+        String name = column.getName().toLowerCase(Locale.ROOT);
+        RangeSpec spec = ranges != null ? ranges.get(name) : null;
+        if (spec == null) {
+            spec = new RangeSpec();
+            if (ranges == null) ranges = new LinkedHashMap<>();
+            ranges.put(name, spec);
+        }
+        if (spec.inValues != null) return ranges; // an IN already answers this column
+        if (lower) {
+            if (spec.lower == null) {
+                spec.lower = bound;
+                spec.lowerInclusive = inclusive;
+            }
+        } else {
+            if (spec.upper == null) {
+                spec.upper = bound;
+                spec.upperInclusive = inclusive;
+            }
+        }
+        return ranges;
+    }
+
+    /** Record an IN list, or leave the column unread when any value cannot be probed. */
+    private Map<String, RangeSpec> readInList(Map<String, RangeSpec> ranges, Table table,
+                                              String alias, Expression columnExpr,
+                                              List<Expression> values) {
+        ColumnRef ref = columnRefOf(columnExpr, alias);
+        if (ref == null) return ranges;
+        Column column = columnOf(table, ref);
+        if (column == null || !rangeProbeableType(column.getType())) return ranges;
+        // Duplicates inside the list would probe the same key once per occurrence and hand
+        // the same row back that many times — WHERE id IN (7, 7) answers one row, never two.
+        // Distinctness is judged on the normalized form, the same identity the index keys by,
+        // so 7 and 7.0 collapse into one probe. A list beyond the cap is left to the scan:
+        // probing tens of thousands of keys costs more hash visits than reading the relation
+        // once, and an unbounded literal list would let one query pay for an unbounded loop.
+        Set<Object> seen = new LinkedHashSet<>();
+        List<Object> probed = new ArrayList<>(values.size());
+        for (Expression value : values) {
+            Object v = boundValueOf(value, column);
+            // A value that cannot reach the stored form cannot be looked up; a row
+            // matching that value would be missing from the probe, so the whole list
+            // is given up rather than answer incompletely.
+            if (v == null) return ranges;
+            Object identity = TableIndex.normalize(v, column.getType());
+            if (seen.add(identity)) probed.add(v);
+            if (probed.size() > IN_PROBE_VALUE_CAP) return ranges;
+        }
+        String name = column.getName().toLowerCase(Locale.ROOT);
+        RangeSpec spec = ranges != null ? ranges.get(name) : null;
+        if (spec == null) {
+            spec = new RangeSpec();
+            if (ranges == null) ranges = new LinkedHashMap<>();
+            ranges.put(name, spec);
+        }
+        if (spec.lower != null || spec.upper != null) return ranges; // a bound already holds
+        spec.inValues = probed;
+        return ranges;
+    }
+
+    /**
+     * How many distinct IN values are worth answering from the hash map. Beyond this the
+     * probe visits more keys than a pass over the relation costs, so the whole list is
+     * handed back to the scan.
+     */
+    private static final int IN_PROBE_VALUE_CAP = 1024;
+
+    /** The column a bare {@code alias.column} reference names, or null for anything else. */
+    private ColumnRef columnRefOf(Expression expr, String alias) {
+        if (!(expr instanceof ColumnRef)) return null;
+        ColumnRef ref = (ColumnRef) expr;
+        if (ref.column() == null) return null;
+        if (ref.table() != null && !ref.table().equalsIgnoreCase(alias)) return null;
+        return ref;
+    }
+
+    private Column columnOf(Table table, ColumnRef ref) {
+        int idx = table.getColumnIndex(ref.column());
+        return idx < 0 ? null : table.getColumns().get(idx);
+    }
+
+    /**
+     * The bound value as the column stores it, or null when it cannot be. The same trip
+     * the equality probe gives a lookup value: evaluated against no row, refused when it
+     * is NULL (a comparison against NULL answers nothing) or of another type family, then
+     * coerced into the column's stored form.
+     */
+    private Object boundValueOf(Expression valueExpr, Column column) {
+        if (!(valueExpr instanceof Literal) && !(valueExpr instanceof ParamRef)) return null;
+        if (!hasProbeableStorage(column)) return null;
+        Object raw;
+        try {
+            raw = executor.evalExpr(valueExpr, null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (raw == null) return null;
+        if (!valueMatchesColumnType(raw, column.getType())) return null;
+        try {
+            return TypeCoercion.coerceForStorage(raw, column);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The types whose stored order is the order SQL compares in. Numbers order by value,
+     * the date-time family by instant, UUID by its byte meaning, boolean by false-then-true.
+     * Text is left out on purpose: Java orders strings by character code and PostgreSQL by
+     * its collation, and the two disagree on case and accent, so a range read of a text
+     * column could miss rows the query asks for. A range probe must not lose rows; for
+     * text the scan stays.
+     */
+    private static boolean rangeProbeableType(DataType type) {
+        switch (type) {
+            case SMALLINT: case INTEGER: case BIGINT:
+            case SMALLSERIAL: case SERIAL: case BIGSERIAL:
+            case NUMERIC: case REAL: case DOUBLE_PRECISION:
+            case BOOLEAN:
+            case DATE: case TIME: case TIMESTAMP: case TIMESTAMPTZ:
+            case UUID:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** The bounds and exact values one column's comparison predicates gave. */
+    private static final class RangeSpec {
+        Object lower;
+        boolean lowerInclusive;
+        Object upper;
+        boolean upperInclusive;
+        List<Object> inValues;
+    }
+
+    /** Probe single-column indexes for the collected bounds, or null when none fits. */
+    private List<Object[]> probeRangeIndexes(Table table, Map<String, RangeSpec> ranges) {
+        List<Column> columns = table.getColumns();
+        // A unique index answers with at most one row per key, the same preference the
+        // equality probe applies: whatever fits the bounds is tried there first, so the
+        // candidate set is the narrowest one an eligible index can give.
+        for (boolean unique : new boolean[]{true, false}) {
+            for (TableIndex idx : table.getIndexes().values()) {
+                if (idx.isUnique() != unique) continue;
+                int[] colIndices = idx.getColumnIndices();
+                // One key column: the bound names it outright. Multi-column spans need a
+                // prefix rule of their own and stay with the scan for now.
+                if (colIndices.length != 1) continue;
+                int at = colIndices[0];
+                if (at < 0 || at >= columns.size()) continue;
+                String name = columns.get(at).getName().toLowerCase(Locale.ROOT);
+                RangeSpec spec = ranges.get(name);
+                if (spec == null) continue;
+                if (spec.inValues != null) {
+                    // The list is already distinct (readInList collapses duplicates), so
+                    // each key contributes its rows once.
+                    List<Object[]> out = new ArrayList<>();
+                    for (Object v : spec.inValues) {
+                        out.addAll(idx.findAll(new Object[]{v}));
+                    }
+                    return out;
+                }
+                Object[] lower = spec.lower == null ? null : new Object[]{spec.lower};
+                Object[] upper = spec.upper == null ? null : new Object[]{spec.upper};
+                return idx.rangeScan(lower, spec.lowerInclusive, upper, spec.upperInclusive);
+            }
         }
         return null;
     }

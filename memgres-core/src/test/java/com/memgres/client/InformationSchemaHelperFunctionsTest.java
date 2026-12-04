@@ -43,7 +43,7 @@ class InformationSchemaHelperFunctionsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE ishf_cols (v varchar(10), n numeric(10,2), t text,"

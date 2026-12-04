@@ -24,7 +24,7 @@ public class LiveDiffDriver {
     // Port is configurable so the same driver can target PG15.6 on 5432 or PG18 on 5433.
     // Default 5433 now that a real PostgreSQL 18 container is the authoritative oracle.
     private static final String PG_PORT = System.getProperty("pg.port", "5433");
-    private static final String PG_URL_BASE = "jdbc:postgresql://localhost:" + PG_PORT + "/";
+    private static final String PG_URL_BASE = "jdbc:postgresql://127.0.0.1:" + PG_PORT + "/";
     private static final String PG_USER = "postgres";
     private static final String PG_PASS = "123456";
     private static final String PG_DB = "memgrestest";
@@ -55,7 +55,7 @@ public class LiveDiffDriver {
         }
 
         Memgres m = Memgres.builder().port(0).build().start();
-        try (Connection mem = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword())) {
+        try (Connection mem = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "")) {
             System.out.println("memgres: " + mem.getMetaData().getDatabaseProductVersion());
             memResults = run(mem, dir, onlyFile);
         } finally {

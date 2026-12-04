@@ -19,7 +19,7 @@ import java.util.*;
  */
 public class PgBaselineCollector {
 
-    private static final String PG_URL = "jdbc:postgresql://localhost:5432/memgrestest";
+    private static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest";
     private static final String PG_USER = "memgres";
     private static final String PG_PASS = "memgres";
 
@@ -56,7 +56,7 @@ public class PgBaselineCollector {
     }
 
     private static void cleanDatabase() {
-        String url = "jdbc:postgresql://localhost:5432/memgrestest";
+        String url = "jdbc:postgresql://127.0.0.1:5432/memgrestest";
         try (Connection conn = DriverManager.getConnection(url, PG_USER, PG_PASS)) {
             conn.setAutoCommit(true);
             try (Statement s = conn.createStatement()) {

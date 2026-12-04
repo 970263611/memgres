@@ -29,7 +29,7 @@ class AggregateQueryLevelTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE zz_al1 (id int, g int, v int)");
             st.execute("INSERT INTO zz_al1 VALUES (1,1,10),(2,1,20),(3,2,70)");

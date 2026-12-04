@@ -28,7 +28,7 @@ class DdlResidualValidationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Since PostgreSQL 15 the public schema grants CREATE to nobody, and memgres now says
         // so too. These tests are about something else, so the grant is made once here rather

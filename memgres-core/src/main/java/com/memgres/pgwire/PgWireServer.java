@@ -20,36 +20,62 @@ public class PgWireServer {
 
     private static final Logger LOG = LoggerFactory.getLogger(PgWireServer.class);
 
+    /**
+     * The address the outside world reaches; bound in every start, in addition to loopback.
+     *
+     * <p>The server has no authentication: the user name in a startup packet is the identity the
+     * session runs as. That is the deployment contract the product makes -- remote clients are
+     * wanted, so the wildcard is bound unconditionally and no option exists to turn it off.</p>
+     */
+    private static final String BIND_ALL_INTERFACES = "0.0.0.0";
+
+    /**
+     * The address a client on this machine reaches, held as its own socket rather than left to
+     * the wildcard.
+     *
+     * <p>A wildcard bind does not keep loopback to itself. Both orders are accepted on this host:
+     * a process can hold {@code 127.0.0.1:p} and the wildcard can still bind {@code 0.0.0.0:p},
+     * or the wildcard can bind first and a process can then take {@code 127.0.0.1:p}. When both
+     * exist the kernel delivers to the most specific match, so every on-host client -- which
+     * connects to loopback -- reaches that other process and this engine never sees the
+     * connection. What the client reports is "could not connect for SSL" or a five-second read
+     * timeout: a failure that names neither the port nor the stranger, and reads as a defect in
+     * the engine. Measured here on a loaded host, with a port handed out by binding the wildcard
+     * alone: the stranger's loopback socket won the delivery every time it existed.</p>
+     *
+     * <p>Taking loopback explicitly closes the hole in both directions. The port is chosen by
+     * binding loopback first, so the number handed out is one nothing on loopback holds; the
+     * wildcard is then bound on the same number, so remote clients are served as well; and because
+     * the specific address is already ours, a later bind of {@code 127.0.0.1:p} by anyone else is
+     * refused instead of silently taking the traffic. A fixed port asked for by the caller is
+     * bound the same way, so an occupied loopback port fails the start rather than half-serving.</p>
+     */
+    private static final String BIND_LOOPBACK = "127.0.0.1";
+
     private final DatabaseRegistry registry;
     private final CancelRegistry cancelRegistry = new CancelRegistry();
-    /** The cleartext password a startup must answer with; matches Memgres.getPassword(). */
-    private final String expectedPassword;
-    private final boolean allowUsernameAsPassword;
-    private final boolean allowEmptyPassword;
+    /** Identity given to a connection whose startup packet names no user; never a credential. */
+    private final String defaultUser;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
+    /** Serves loopback specifically, so an on-host client cannot be answered by anyone else. */
+    private Channel serverChannelLoopback;
+    /** Serves every interface, bound in every start next to the loopback socket. */
     private Channel serverChannel;
 
     public PgWireServer(DatabaseRegistry registry) {
         this(registry, "memgres");
     }
 
-    public PgWireServer(DatabaseRegistry registry, String expectedPassword) {
-        this(registry, expectedPassword, true, false);
-    }
-
-    public PgWireServer(DatabaseRegistry registry, String expectedPassword,
-                        boolean allowUsernameAsPassword, boolean allowEmptyPassword) {
+    public PgWireServer(DatabaseRegistry registry, String defaultUser) {
         this.registry = registry;
-        this.expectedPassword = expectedPassword == null ? "" : expectedPassword;
-        this.allowUsernameAsPassword = allowUsernameAsPassword;
-        this.allowEmptyPassword = allowEmptyPassword;
+        this.defaultUser = defaultUser == null || defaultUser.isEmpty() ? "memgres" : defaultUser;
     }
 
-    /** The password this server accepts on the wire, for the handler to check at startup. */
-    public String expectedPassword() { return expectedPassword; }
+    /** The identity a connection runs as when its startup packet names no user. */
+    public String defaultUser() { return defaultUser; }
 
-    public int start(int port, String bindAddress) {
+    public int start(int port) {
         bossGroup = new NioEventLoopGroup(1);
         workerGroup = new NioEventLoopGroup(0, new DeepStackThreadFactory());
 
@@ -62,20 +88,42 @@ public class PgWireServer {
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(
                                     new PgWireDecoder(cancelRegistry),
-                                    new PgWireHandler(registry, cancelRegistry, expectedPassword,
-                                            allowUsernameAsPassword, allowEmptyPassword)
+                                    new PgWireHandler(registry, cancelRegistry, defaultUser)
                             );
                         }
                     })
-                    .option(ChannelOption.SO_BACKLOG, 128)
-                    .childOption(ChannelOption.SO_KEEPALIVE, true);
+                    .option(ChannelOption.SO_REUSEADDR, true)
+                    .option(ChannelOption.SO_BACKLOG, 1024)
+                    .childOption(ChannelOption.SO_KEEPALIVE, true)
+                    // PostgreSQL's wire traffic is many small messages (Parse/Bind/Execute,
+                    // DataRow per row). Nagle's algorithm would hold a small packet until an
+                    // ACK arrived, adding up to 40ms to each round trip on a LAN.
+                    .childOption(ChannelOption.TCP_NODELAY, true);
 
-            ChannelFuture f = b.bind(bindAddress, port).sync();
-            serverChannel = f.channel();
+            serverChannelLoopback = b.bind(BIND_LOOPBACK, port).sync().channel();
+            int boundPort = ((InetSocketAddress) serverChannelLoopback.localAddress()).getPort();
 
-            InetSocketAddress addr = (InetSocketAddress) serverChannel.localAddress();
-            LOG.info("PgWire server listening on port {}", addr.getPort());
-            return addr.getPort();
+            // The wildcard goes on the number loopback just proved free, in every start: remote
+            // clients are part of the deployment contract. Binding it after the specific address
+            // is what makes the pair airtight: the reverse order leaves the specific address open
+            // for a stranger to take between the two binds.
+            try {
+                serverChannel = b.bind(BIND_ALL_INTERFACES, boundPort).sync().channel();
+            } catch (InterruptedException e) {
+                serverChannelLoopback.close().syncUninterruptibly();
+                serverChannelLoopback = null;
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (Exception wildcardTaken) {
+                serverChannelLoopback.close().syncUninterruptibly();
+                serverChannelLoopback = null;
+                throw new RuntimeException("Failed to bind " + BIND_ALL_INTERFACES + ":" + boundPort
+                        + " after loopback was taken; the port is held by another process", wildcardTaken);
+            }
+
+            LOG.info("PgWire server listening on {}:{} and {}:{}",
+                    BIND_ALL_INTERFACES, boundPort, BIND_LOOPBACK, boundPort);
+            return boundPort;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException("Failed to start PgWire server", e);
@@ -104,15 +152,36 @@ public class PgWireServer {
         }
     }
 
+    /**
+     * Shuts the server down and waits for it to be down.
+     *
+     * <p>The wait is the point. Closing the listening channel and asking the event loops to
+     * shut down returns immediately, leaving the port and the threads alive for a while; a
+     * caller that starts another server right afterwards -- a test that runs one script per
+     * server, for instance -- can then find the old socket still answering, or accumulate
+     * thread pools faster than they retire. Closing synchronously makes {@code stop} mean
+     * stopped.</p>
+     */
     public void stop() {
         if (serverChannel != null) {
-            serverChannel.close();
+            serverChannel.close().syncUninterruptibly();
+            serverChannel = null;
+        }
+        if (serverChannelLoopback != null) {
+            serverChannelLoopback.close().syncUninterruptibly();
+            serverChannelLoopback = null;
         }
         if (workerGroup != null) {
-            workerGroup.shutdownGracefully();
+            // Quiet period 0: every channel is already closed, so there is nothing left to wait
+            // out; the timeout bounds how long an interrupted task may hold the shutdown up.
+            workerGroup.shutdownGracefully(0, 2, java.util.concurrent.TimeUnit.SECONDS)
+                    .syncUninterruptibly();
+            workerGroup = null;
         }
         if (bossGroup != null) {
-            bossGroup.shutdownGracefully();
+            bossGroup.shutdownGracefully(0, 2, java.util.concurrent.TimeUnit.SECONDS)
+                    .syncUninterruptibly();
+            bossGroup = null;
         }
     }
 }

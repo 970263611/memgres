@@ -21,7 +21,7 @@ class OnConflictDoNothingAllUniqueTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
     }
 
     @Test void suppresses_unique_constraint_violation() throws Exception {

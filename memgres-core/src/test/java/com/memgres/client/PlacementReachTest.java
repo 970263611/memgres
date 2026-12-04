@@ -43,7 +43,7 @@ class PlacementReachTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE plr_tgt (id int PRIMARY KEY, a int, b text)");
         exec("INSERT INTO plr_tgt VALUES (1,10,'x'),(2,20,'y'),(3,10,'z')");

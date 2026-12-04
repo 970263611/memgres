@@ -24,7 +24,7 @@ class WhatAWholeNumberTotalsToTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TABLE zwt_t (a int2, b int4, c int8, d numeric, e real, f float8)");
         exec("INSERT INTO zwt_t VALUES (1,1,1,1,1,1),(2,2,2,2,2,2),(4,4,4,4,4,4)");
     }

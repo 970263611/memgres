@@ -5,6 +5,8 @@ import com.memgres.engine.util.Cols;
 import java.util.*;
 
 import static com.memgres.engine.CatalogHelper.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Builds pg_catalog virtual tables related to security, roles, authentication,
@@ -13,6 +15,8 @@ import static com.memgres.engine.CatalogHelper.*;
  */
 class CatalogSecurityBuilder {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(CatalogSecurityBuilder.class);
     final Database database;
     final OidSupplier oids;
 
@@ -169,7 +173,7 @@ class CatalogSecurityBuilder {
             int connLimit = -1;
             String climRaw = attrs.get("CONNECTION_LIMIT");
             if (climRaw != null) {
-                try { connLimit = Integer.parseInt(climRaw.trim()); } catch (NumberFormatException ignore) {}
+                try { connLimit = Integer.parseInt(climRaw.trim()); } catch (NumberFormatException ignore) { LOG.debug("catalog: unparseable CONNECTION_LIMIT '{}', keeping -1", climRaw, ignore); }
             }
             // A superuser bypasses row-level security whatever the catalog says, and PostgreSQL
             // reports it: the bootstrap superuser's rolbypassrls is true. An RLS-auditing tool

@@ -16,7 +16,7 @@ import java.sql.*;
  */
 public class ListenNotifyPgDeliveryBaseline {
 
-    private static final String PG_URL = "jdbc:postgresql://localhost:5432/memgrestest";
+    private static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest";
     private static final String PG_USER = "memgres";
     private static final String PG_PASS = "memgres";
 

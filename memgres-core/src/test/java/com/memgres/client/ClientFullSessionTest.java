@@ -23,14 +23,14 @@ class ClientFullSessionTest {
         memgres = Memgres.builder().port(0).build().start();
         // Connection 1: create table (simple protocol for client setup)
         try (Connection setupConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             setupConn.setAutoCommit(true);
             try (Statement s = setupConn.createStatement()) {
                 s.execute("CREATE TABLE users (user_id serial PRIMARY KEY, username text)");
             }
         }
         // Connection 3: introspection (extended protocol)
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Get nsOid via simple statement
         try (Statement s = conn.createStatement();

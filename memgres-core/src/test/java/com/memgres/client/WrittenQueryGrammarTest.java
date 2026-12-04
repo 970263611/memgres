@@ -30,7 +30,7 @@ class WrittenQueryGrammarTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE zz_wg1 (id int, x int, a int)");
             st.execute("INSERT INTO zz_wg1 VALUES (1, 10, 5), (2, 20, 6)");

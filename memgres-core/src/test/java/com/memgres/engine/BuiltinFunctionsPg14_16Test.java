@@ -31,7 +31,7 @@ class BuiltinFunctionsPg14_16Test {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         try (Statement s = conn.createStatement()) {

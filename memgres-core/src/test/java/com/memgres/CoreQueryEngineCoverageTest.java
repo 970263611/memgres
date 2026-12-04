@@ -29,7 +29,7 @@ class CoreQueryEngineCoverageTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
 
         try (Statement stmt = conn.createStatement()) {
             // Common tables used across tests

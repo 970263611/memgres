@@ -19,7 +19,7 @@ class PartitionRrIntegrityTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -150,7 +150,7 @@ class PartitionRrIntegrityTest {
         try {
             conn2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
             conn2.setAutoCommit(false);
 
             // Session 1: start RR, read
@@ -185,7 +185,7 @@ class PartitionRrIntegrityTest {
         try {
             conn2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
             conn2.setAutoCommit(false);
 
             // Session 1: start RR

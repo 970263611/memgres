@@ -38,7 +38,7 @@ class AggregateCallGrammarTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE ag_a (v int, g text)");
             st.execute("INSERT INTO ag_a VALUES (10, 'x'), (20, 'x'), (30, 'y')");

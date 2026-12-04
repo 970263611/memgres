@@ -33,7 +33,7 @@ class WithItemScopeTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE wsr_edge (id int, parent int)");
             st.execute("INSERT INTO wsr_edge VALUES (1, NULL), (2, 1), (3, 2), (4, 2)");
@@ -109,7 +109,7 @@ class WithItemScopeTest {
     @Test
     void anotherSessionNeverSeesTheWorkingSet() throws Exception {
         try (Connection other = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
              Statement st = other.createStatement()) {
             assertEquals("5", scalar(COUNT_TO_FIVE + " SELECT count(*) FROM wsr_named"));
             try (ResultSet rs = st.executeQuery("SELECT n FROM wsr_named")) {

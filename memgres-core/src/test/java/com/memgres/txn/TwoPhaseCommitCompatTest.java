@@ -31,7 +31,7 @@ class TwoPhaseCommitCompatTest {
         memgres = Memgres.builder().port(0).maxPreparedTransactions(10).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Enable two-phase commit (disabled by default like PG)
     }
@@ -116,7 +116,7 @@ class TwoPhaseCommitCompatTest {
         // Session 2: commit the prepared transaction
         try (Connection c2 = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             c2.setAutoCommit(true);
             c2.createStatement().execute("COMMIT PREPARED 'tpc_cross_txn'");
         }

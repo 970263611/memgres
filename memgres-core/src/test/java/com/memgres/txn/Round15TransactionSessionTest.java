@@ -30,7 +30,7 @@ class Round15TransactionSessionTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -145,7 +145,7 @@ class Round15TransactionSessionTest {
 
             try (Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
                 c2.setAutoCommit(false);
                 try (Statement s = c2.createStatement()) {
                     s.execute("BEGIN ISOLATION LEVEL REPEATABLE READ");

@@ -18,7 +18,7 @@ class DynamicSqlQuotingTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE dq_items (id serial PRIMARY KEY, name text NOT NULL, price numeric)");
         exec("CREATE INDEX dq_items_name_idx ON dq_items (name)");

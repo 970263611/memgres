@@ -28,7 +28,7 @@ class ForeignTableSchemaTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE FOREIGN DATA WRAPPER fts_fdw");
         exec("CREATE SERVER fts_srv FOREIGN DATA WRAPPER fts_fdw");

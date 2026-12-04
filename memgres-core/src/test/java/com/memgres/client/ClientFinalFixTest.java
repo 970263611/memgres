@@ -22,7 +22,7 @@ class ClientFinalFixTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         // Extended protocol
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE fix_t(id serial PRIMARY KEY, name text)");

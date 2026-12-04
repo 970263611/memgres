@@ -5,7 +5,7 @@ import java.sql.*;
 
 /** Probe: run a .sql file (or -c "sql") against the live PostgreSQL 18 reference server. */
 public class PgFields {
-    static final String URL = "jdbc:postgresql://localhost:5432/memgrestest" + Probe.QUERY_MODE;
+    static final String URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest" + Probe.QUERY_MODE;
 
     public static void main(String[] args) throws Exception {
         String sql;

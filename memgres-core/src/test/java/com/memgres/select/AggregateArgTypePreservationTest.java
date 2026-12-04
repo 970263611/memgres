@@ -26,7 +26,7 @@ class AggregateArgTypePreservationTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE g5_power (grp int, discharge_power numeric)");
             // group 1: sums are 7.0 and 10.0 -> LEAST must be 7.0 (numerically smaller), not 10.0

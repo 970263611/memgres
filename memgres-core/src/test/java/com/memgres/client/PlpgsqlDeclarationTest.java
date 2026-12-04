@@ -23,7 +23,7 @@ class PlpgsqlDeclarationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE pdt_misc (f1 int, f2 text)");
         exec("CREATE TYPE pdt_record AS (f1 int, f2 int)");

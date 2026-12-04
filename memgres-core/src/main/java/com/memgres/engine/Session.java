@@ -6,6 +6,8 @@ import com.memgres.engine.parser.ast.Statement;
 
 import java.util.*;
 import java.util.concurrent.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Per-connection session state. Tracks transaction status, undo log for rollback,
@@ -14,10 +16,38 @@ import java.util.concurrent.*;
  */
 public class Session {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(Session.class);
     public enum TransactionStatus { IDLE, IN_TRANSACTION, FAILED }
 
     private final Database database;
     private final AstExecutor executor;
+
+    /**
+     * Per-session pseudo-random generator shared by {@code random}, {@code random_normal} and
+     * {@code setseed}. PostgreSQL keeps one generator per backend: {@code setseed} plants a
+     * seed in it and every later random draw in that session continues the same sequence.
+     *
+     * <p>Keeping the generator on the session (rather than calling {@link Math#random} or
+     * constructing a new {@link Random} per call) is what makes a seeded sequence reproducible
+     * and gives two connections independent streams. {@link Random} is synchronized, which is
+     * enough here because a session is driven by one channel thread at a time.
+     */
+    private final Random sessionRandom = new Random();
+
+    /** Seed the session generator as PostgreSQL's {@code setseed} does: seed in [-1,1]. */
+    public void setSeed(double seed) {
+        // PG scales the caller's fraction into the full 64-bit seed space. Multiplying by
+        // 2^64 may overflow a long, so use the exact BigDecimal product and take its low 64
+        // bits; the sign flip for a negative fraction keeps neighbouring seeds adjacent.
+        // 2^64 cannot be written as a long literal, so build it from its decimal form.
+        java.math.BigDecimal scaled = java.math.BigDecimal.valueOf(seed)
+                .multiply(new java.math.BigDecimal("18446744073709551616"));
+        sessionRandom.setSeed(scaled.longValue());
+    }
+
+    /** The generator random()/random_normal() draw from. */
+    public Random random() { return sessionRandom; }
 
     /** The executor this session's statements run through. */
     public AstExecutor executor() { return executor; }
@@ -917,7 +947,7 @@ public class Session {
                 }
                 return QueryResult.select(columns, new ArrayList<>());
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { LOG.debug("session helper query failed, returning null", ignored); }
         return null;
     }
 
@@ -1864,12 +1894,13 @@ public class Session {
     // when it is written plainly and kept as it stands when it is quoted. Folding the name again
     // here made PREPARE "P" and EXECUTE p the same statement, which in PostgreSQL they are not.
 
-    /** 预编译语句数量上限。无限制时，客户端可以不断 PREPARE 不同名字撑爆内存。 */
+    /** Cap on prepared statements per session. Uncapped, a client could PREPARE distinct names forever and exhaust memory. */
     public static final int MAX_PREPARED_STATEMENTS = 1000;
 
     public void addPreparedStatement(String name, PreparedStmt stmt) {
-        // LinkedHashMap 是插入序，达到上限时淘汰最久未使用的条目（第一个）。
-        // 先移除再加，使重复 PREPARE 同名语句时该条目刷新到队尾。
+        // A LinkedHashMap keeps insertion order, so at the cap the least recently used
+        // entry (the first) is the one evicted. Removing before re-inserting also refreshes
+        // a repeated PREPARE of the same name to the tail of the order.
         preparedStatements.remove(name);
         if (preparedStatements.size() >= MAX_PREPARED_STATEMENTS) {
             String oldest = preparedStatements.keySet().iterator().next();

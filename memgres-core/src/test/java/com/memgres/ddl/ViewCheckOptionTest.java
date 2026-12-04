@@ -28,7 +28,7 @@ class ViewCheckOptionTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE base(id serial PRIMARY KEY, a int NOT NULL, b text DEFAULT 'd')");
         exec("INSERT INTO base(a, b) VALUES (1, 'x'), (2, 'y'), (10, 'z')");

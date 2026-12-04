@@ -16,7 +16,7 @@ class RecursiveCteCompatTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement stmt = conn.createStatement()) {
             stmt.execute("CREATE TABLE rcte_tree (child_id integer, parent_id integer, label text)");

@@ -24,7 +24,7 @@ OK: 0 rows affected
 SQL: SELECT current_setting('server_version') AS server_version
 RESULT: 1 columns, 1 rows
 COLUMNS: server_version
-ROW: 18.0
+ROW: 18.7
 --- STMT 9 ---
 SQL: SELECT current_setting('server_encoding') AS server_encoding
 RESULT: 1 columns, 1 rows

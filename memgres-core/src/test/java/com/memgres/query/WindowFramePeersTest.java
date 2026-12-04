@@ -21,7 +21,7 @@ class WindowFramePeersTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
     }
 
     @Test void sum_with_order_by_includes_peers() throws Exception {

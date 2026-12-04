@@ -23,7 +23,7 @@ class StringFunctionEdgeCaseTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE sfe_t (v text)");
         exec("INSERT INTO sfe_t VALUES ('a'), ('b')");

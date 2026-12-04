@@ -27,7 +27,7 @@ class JoinAttributeNotationValidationTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE rd2 (d date, v int)");
             s.execute("INSERT INTO rd2 VALUES ('2026-01-02', 42)");

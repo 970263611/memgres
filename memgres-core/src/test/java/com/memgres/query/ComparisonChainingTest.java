@@ -21,7 +21,7 @@ class ComparisonChainingTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
     }
 
     @Test void in_then_equals_false() throws Exception {

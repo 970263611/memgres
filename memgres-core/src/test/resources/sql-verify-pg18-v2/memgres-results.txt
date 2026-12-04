@@ -32,7 +32,7 @@ ROW: compat | UTC | ISO, YMD | postgres
 SQL: SELECT version()
 RESULT: 1 columns, 1 rows
 COLUMNS: version
-ROW: PostgreSQL 18.0
+ROW: PostgreSQL 18.7
 --- STMT 11 ---
 SQL: SELECT 1 AS i, 1.5 AS n, 'x'::text AS t, TRUE AS b, NULL AS z
 RESULT: 5 columns, 1 rows
@@ -741,16 +741,20 @@ SQL: DROP SCHEMA compat CASCADE
 OK: 0 rows affected
 --- STMT 44 ---
 SQL: -- more named/mixed notation, overload-ish and aggregate/window edges CREATE FUNCTION f_over(a int) RETURNS text LANGUAGE SQL AS $$ SELECT 'int' $$
-ERROR [42501]: ERROR: permission denied to create function in schema pg_catalog
+OK: 0 rows affected
 --- STMT 45 ---
 SQL: CREATE FUNCTION f_over(a text) RETURNS text LANGUAGE SQL AS $$ SELECT 'text' $$
-ERROR [42501]: ERROR: permission denied to create function in schema pg_catalog
+OK: 0 rows affected
 --- STMT 46 ---
 SQL: SELECT f_over(1), f_over('x')
-ERROR [42883]: ERROR: function f_over(integer) does not exist
+RESULT: 2 columns, 1 rows
+COLUMNS: f_over, f_over
+ROW: int | text
 --- STMT 47 ---
 SQL: SELECT f_over(NULL)
-ERROR [42883]: ERROR: function f_over(unknown) does not exist
+RESULT: 1 columns, 1 rows
+COLUMNS: f_over
+ROW: text
 --- STMT 48 ---
 SQL: SELECT namedemo(a => 1)
 ERROR [42883]: ERROR: function namedemo(integer) does not exist
@@ -1123,7 +1127,7 @@ SQL: DROP SCHEMA compat
 OK: 0 rows affected
 --- STMT 40 ---
 SQL: CREATE TYPE bad_enum AS ENUM ()
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+OK: 0 rows affected
 --- STMT 41 ---
 SQL: CREATE DOMAIN bad_domain AS int CHECK ()
 ERROR [42601]: ERROR: syntax error at or near ")"
@@ -1159,13 +1163,13 @@ SQL: -- more DDL object kinds and alter variants CREATE TABLE part_t(id int, v t
 ERROR [42501]: ERROR: permission denied for schema pg_catalog
 --- STMT 52 ---
 SQL: CREATE TABLE part_t_p1 PARTITION OF part_t FOR VALUES FROM (1) TO (100)
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+ERROR [42P01]: ERROR: relation "part_t" does not exist
 --- STMT 53 ---
 SQL: CREATE TABLE parent_inh(id int, note text)
 ERROR [42501]: ERROR: permission denied for schema pg_catalog
 --- STMT 54 ---
 SQL: CREATE TABLE child_inh(extra int) INHERITS (parent_inh)
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+ERROR [42P01]: ERROR: relation "parent_inh" does not exist
 --- STMT 55 ---
 SQL: CREATE UNLOGGED TABLE unlogged_t(a int)
 ERROR [42501]: ERROR: permission denied for schema pg_catalog
@@ -1213,7 +1217,7 @@ SQL: REFRESH MATERIALIZED VIEW mv1
 ERROR [42P01]: ERROR: relation "mv1" does not exist
 --- STMT 70 ---
 SQL: -- more DDL failure cases CREATE TABLE part_bad PARTITION OF part_t FOR VALUES FROM (100) TO (1)
-ERROR [42501]: ERROR: permission denied for schema pg_catalog
+ERROR [42P01]: ERROR: relation "part_t" does not exist
 --- STMT 71 ---
 SQL: CREATE TABLE bad_inh() INHERITS ()
 ERROR [42601]: ERROR: syntax error at or near ")"
@@ -3595,8 +3599,8 @@ OK: 2 rows affected
 SQL: EXPLAIN SELECT * FROM admin_t WHERE id = 1
 RESULT: 1 columns, 2 rows
 COLUMNS: QUERY PLAN
-ROW: Seq Scan on admin_t  (cost=0.00..0.01 rows=1 width=4)
-ROW:   Filter: (id = 1)
+ROW: Index Scan using admin_t_pkey on admin_t  (cost=0.00..0.01 rows=1 width=4)
+ROW:   Index Cond: (id = 1)
 --- STMT 22 ---
 SQL: EXPLAIN (COSTS OFF) SELECT * FROM admin_t ORDER BY id
 RESULT: 1 columns, 3 rows

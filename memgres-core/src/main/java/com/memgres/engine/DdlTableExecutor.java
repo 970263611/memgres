@@ -127,7 +127,26 @@ class DdlTableExecutor {
             throw new MemgresException("schema \"" + stmt.schema() + "\" does not exist", "3F000");
         }
         if ("pg_catalog".equalsIgnoreCase(schemaName) || "information_schema".equalsIgnoreCase(schemaName)) {
-            throw new MemgresException("permission denied for schema " + schemaName, "42501");
+            // PostgreSQL resolves what the statement names -- a PARTITION OF parent, an INHERITS
+            // parent -- during parse analysis, before execution refuses to touch a system
+            // schema. A parent that is not there is reported before the schema is, so a CREATE
+            // that is wrong twice names the missing relation rather than the catalog.
+            if ("pg_catalog".equalsIgnoreCase(schemaName)) {
+                if (stmt.partitionOfParent() != null) {
+                    resolveParentRelation(stmt.partitionOfParentSchema(),
+                            stmt.partitionOfParent(), schemaName);
+                }
+                if (stmt.inherits() != null) {
+                    for (int parentIdx = 0; parentIdx < stmt.inherits().size(); parentIdx++) {
+                        resolveParentRelation(stmt.inheritsSchema(parentIdx),
+                                stmt.inherits().get(parentIdx), schemaName);
+                    }
+                }
+            }
+            MemgresException refused = new MemgresException(
+                    "permission denied to create \"" + schemaName + "." + stmt.name() + "\"", "42501");
+            refused.setDetail("System catalog modifications are currently disallowed.");
+            throw refused;
         }
         // A relation is made in a schema, and making one there is the schema's CREATE privilege.
         if (!temporary) executor.checkSchemaPrivilege("CREATE", schemaName);

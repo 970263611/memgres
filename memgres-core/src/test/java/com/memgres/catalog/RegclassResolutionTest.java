@@ -32,7 +32,7 @@ class RegclassResolutionTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE rcr (id int PRIMARY KEY, v int, u int UNIQUE)");
         exec("CREATE INDEX rcr_v_idx ON rcr (v)");

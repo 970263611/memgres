@@ -35,7 +35,7 @@ class JsonDocumentValueTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE jdv_t (id int, j jsonb, g json)");
             st.execute("INSERT INTO jdv_t VALUES (1, '1', '1'), (2, '1.0', '1.0'),"

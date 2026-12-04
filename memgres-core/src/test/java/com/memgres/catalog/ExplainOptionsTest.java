@@ -30,7 +30,7 @@ class ExplainOptionsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE explain_t(id int PRIMARY KEY, val text, score int)");
         exec("INSERT INTO explain_t VALUES (1, 'a', 10), (2, 'b', 20), (3, 'c', 30)");

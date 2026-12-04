@@ -70,7 +70,7 @@ class PgDumpFormatsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         port = memgres.getPort();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         PgDumpFromMemgresTest.populateReferenceSchema(conn);
     }
@@ -248,7 +248,7 @@ class PgDumpFormatsTest {
             assertTrue(r.exitCode <= 1,
                     "pg_restore from custom format failed critically (exit=" + r.exitCode + "):\n" + r.stderr);
 
-            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
                 c2.setAutoCommit(true);
                 assertTablesExist(c2);
                 assertRowCounts(c2, 3, 3, 4);
@@ -294,7 +294,7 @@ class PgDumpFormatsTest {
             assertTrue(r.exitCode <= 1,
                     "pg_restore -Fd failed critically (exit=" + r.exitCode + "):\n" + r.stderr);
 
-            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
                 c2.setAutoCommit(true);
                 assertTablesExist(c2);
                 assertRowCounts(c2, 3, 3, 4);
@@ -338,7 +338,7 @@ class PgDumpFormatsTest {
             assertTrue(r.exitCode <= 1,
                     "pg_restore from compressed dump failed critically (exit=" + r.exitCode + "):\n" + r.stderr);
 
-            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
                 c2.setAutoCommit(true);
                 assertTablesExist(c2);
                 assertRowCounts(c2, 3, 3, 4);
@@ -405,7 +405,7 @@ class PgDumpFormatsTest {
             assertTrue(r.exitCode <= 1,
                     "pg_restore -Fd -j2 failed critically (exit=" + r.exitCode + "):\n" + r.stderr);
 
-            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
                 c2.setAutoCommit(true);
                 assertTablesExist(c2);
                 assertRowCounts(c2, 3, 3, 4);
@@ -430,7 +430,7 @@ class PgDumpFormatsTest {
             assertTrue(restoreResult.exitCode <= 1,
                     "pg_restore failed (integrity test, exit=" + restoreResult.exitCode + "):\n" + restoreResult.stderr);
 
-            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+            try (Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
                 c2.setAutoCommit(true);
 
                 // Exact row counts

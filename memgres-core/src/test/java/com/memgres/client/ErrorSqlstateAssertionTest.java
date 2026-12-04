@@ -25,7 +25,7 @@ class ErrorSqlstateAssertionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).maxConnections(20).build().start();
         jdbcUrl = memgres.getJdbcUrl() + "?preferQueryMode=simple";
-        conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -49,7 +49,7 @@ class ErrorSqlstateAssertionTest {
     }
 
     private Connection newConn() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, memgres.getUser(), memgres.getPassword());
+        return DriverManager.getConnection(jdbcUrl, memgres.getUser(), "");
     }
 
     /** Assert that executing sql throws a SQLException with the given SQLSTATE. */

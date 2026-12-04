@@ -28,7 +28,7 @@ class ArrayElementTypeTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE ae_t (c char(5), a char(5)[], ta text[])");
             st.execute("INSERT INTO ae_t VALUES ('ab', ARRAY['ab'::char(5)], ARRAY['a  '])");

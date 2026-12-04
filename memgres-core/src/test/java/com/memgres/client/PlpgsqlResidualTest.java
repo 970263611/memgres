@@ -39,7 +39,7 @@ class PlpgsqlResidualTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TYPE plrt_two AS (q1 bigint, q2 bigint)");
         exec("CREATE TYPE plrt_nested AS (c1 bigint, c2 plrt_two)");
@@ -447,7 +447,7 @@ class PlpgsqlResidualTest {
     void insideATransactionBlockTheSavepointCommandsWork() throws Exception {
         try (Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             c.setAutoCommit(false);
             try (Statement st = c.createStatement()) {
                 st.setQueryTimeout(10);

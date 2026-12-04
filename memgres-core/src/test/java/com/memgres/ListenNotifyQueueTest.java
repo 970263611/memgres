@@ -28,7 +28,7 @@ class ListenNotifyQueueTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -171,10 +171,10 @@ class ListenNotifyQueueTest {
         // Two separate connections: conn1 listens, conn2 notifies
         try (Connection conn1 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection conn2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             conn1.setAutoCommit(true);
             conn2.setAutoCommit(true);
@@ -201,13 +201,13 @@ class ListenNotifyQueueTest {
     void notify_multiple_listeners() throws Exception {
         try (Connection c1 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection c3 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             c1.setAutoCommit(true);
             c2.setAutoCommit(true);
@@ -230,10 +230,10 @@ class ListenNotifyQueueTest {
     void unlisten_stops_delivery() throws Exception {
         try (Connection c1 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             c1.setAutoCommit(true);
             c2.setAutoCommit(true);
@@ -259,10 +259,10 @@ class ListenNotifyQueueTest {
         // PG treats channel names case-insensitively (like identifiers)
         try (Connection c1 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             c1.setAutoCommit(true);
             c2.setAutoCommit(true);
@@ -397,10 +397,10 @@ class ListenNotifyQueueTest {
 
         try (Connection c1 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             c1.setAutoCommit(true);
             c2.setAutoCommit(true);
@@ -571,10 +571,10 @@ class ListenNotifyQueueTest {
 
         try (Connection producer = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword());
+                    memgres.getUser(), "");
              Connection consumer = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
 
             producer.setAutoCommit(true);
             consumer.setAutoCommit(true);
@@ -745,7 +745,7 @@ class ListenNotifyQueueTest {
     void connection_close_cleans_up_listeners() throws Exception {
         try (Connection temp = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             temp.setAutoCommit(true);
             try (Statement s = temp.createStatement()) {
                 s.execute("LISTEN temp_close_ch");

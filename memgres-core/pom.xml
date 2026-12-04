@@ -16,6 +16,11 @@
     <name>Memgres Core</name>
     <description>In-memory PostgreSQL-compatible database engine and PgWire server</description>
 
+    <properties>
+        <!-- 同步改造后的源码使用了 Java 16+ 的模式匹配，主编译需要 Java 17 -->
+        <java.version>17</java.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>io.netty</groupId>

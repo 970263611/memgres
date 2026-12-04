@@ -27,7 +27,7 @@ class RowSelfDescriptionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE zz_rs1 (id int, k int)");
             st.execute("INSERT INTO zz_rs1 VALUES (1,1),(2,2),(3,3),(4,4),(5,5),(6,6)");

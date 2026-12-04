@@ -31,7 +31,7 @@ class GroupByItemLicensingTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE gbl_t (a int, b int, d double precision, r real, s text,"
                     + " arr int[], j jsonb)");

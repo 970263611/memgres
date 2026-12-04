@@ -35,7 +35,7 @@ class NameFoldingTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE nf_a (a int CONSTRAINT \"ZzCk\" CHECK (a > 0))");
             st.execute("INSERT INTO nf_a VALUES (1), (2), (3)");

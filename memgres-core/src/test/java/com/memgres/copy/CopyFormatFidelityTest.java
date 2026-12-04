@@ -38,7 +38,7 @@ class CopyFormatFidelityTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         cm = new CopyManager(conn.unwrap(BaseConnection.class));
     }

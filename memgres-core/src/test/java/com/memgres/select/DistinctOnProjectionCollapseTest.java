@@ -26,7 +26,7 @@ class DistinctOnProjectionCollapseTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE rd_g4 (d date, typ text, charged numeric)");
             // Two dates ('2026-01-01', '2026-01-02') both end up projecting charged=5 after

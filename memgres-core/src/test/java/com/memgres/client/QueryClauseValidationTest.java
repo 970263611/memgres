@@ -23,7 +23,7 @@ class QueryClauseValidationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE qcv_t (i int, g int, v int, s text)");
         exec("INSERT INTO qcv_t VALUES (1,1,10,'a'),(2,1,20,NULL),(3,2,30,'c'),(4,2,40,'d')");

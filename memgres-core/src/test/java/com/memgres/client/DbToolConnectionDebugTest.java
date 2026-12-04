@@ -18,7 +18,7 @@ class DbToolConnectionDebugTest {
 
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
     @AfterAll static void tearDown() throws Exception { if (conn != null) conn.close(); if (memgres != null) memgres.close(); }
@@ -42,7 +42,7 @@ class DbToolConnectionDebugTest {
     @Test @Order(4) void q04_set_encoding() throws SQLException { exec("SET client_encoding='utf-8'"); }
     @Test @Order(5) void q05_version() throws SQLException {
         List<List<String>> r = query("SELECT version()");
-        assertEquals(1, r.size()); assertTrue(r.get(0).get(0).contains("18.0"));
+        assertEquals(1, r.size()); assertTrue(r.get(0).get(0).contains("18.7"));
     }
     @Test @Order(6) void q06_database_info() throws SQLException {
         List<List<String>> r = query("""

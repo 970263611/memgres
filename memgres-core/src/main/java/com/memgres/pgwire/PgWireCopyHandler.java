@@ -109,7 +109,14 @@ class PgWireCopyHandler {
             sendCopyDataMessage(ctx, sb.toString().getBytes(StandardCharsets.UTF_8));
         }
 
-        // Data rows
+        // Data rows. PostgreSQL sends them in CopyData messages of a bounded size rather
+        // than one message per row: the stream a client reassembles is identical either
+        // way, but per-row messages cost a buffer allocation and a message header each
+        // and dominate the copy for wide answers. Rows accumulate in one buffer until it
+        // passes the chunk size, then go out as one message; a row that starts under the
+        // limit may carry it past, which is what PostgreSQL does too.
+        int chunkBytes = 0;
+        ByteBuf chunk = null;
         for (Object[] row : result.getRows()) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < row.length; i++) {
@@ -134,7 +141,22 @@ class PgWireCopyHandler {
                 }
             }
             sb.append('\n');
-            sendCopyDataMessage(ctx, sb.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] line = sb.toString().getBytes(StandardCharsets.UTF_8);
+            if (chunk == null) {
+                chunk = ctx.alloc().buffer(Math.max(COPY_OUT_CHUNK_BYTES, line.length + 8));
+            }
+            chunk.writeByte('d');
+            chunk.writeInt(4 + line.length);
+            chunk.writeBytes(line);
+            chunkBytes += line.length + 5;
+            if (chunkBytes >= COPY_OUT_CHUNK_BYTES) {
+                ctx.write(chunk);
+                chunk = null;
+                chunkBytes = 0;
+            }
+        }
+        if (chunk != null) {
+            ctx.write(chunk);
         }
 
         // CopyDone + CommandComplete
@@ -142,7 +164,18 @@ class PgWireCopyHandler {
         PgWireHandler.sendCommandComplete(ctx, "COPY " + result.getRows().size());
     }
 
-    /** Send binary format COPY TO output with PGCOPY header. */
+    /**
+     * Send binary format COPY TO output with the PGCOPY header.
+     *
+     * <p>The payload is written straight into one Netty buffer sized from the row count
+     * before anything is encoded. The old path built the payload in a growing
+     * {@code ByteArrayOutputStream}, copied it out with {@code toByteArray()}, then copied
+     * it again into a fresh {@code ByteBuf} -- three passes over every byte of a result
+     * that can run to many megabytes, which dominated the copy for large answers. The
+     * estimate below sizes the buffer for the common fixed-width case; the encoder still
+     * grows the buffer transparently when a text column runs longer than assumed, so the
+     * bytes on the wire are exactly what the stream encoder produces and no larger.
+     */
     private void sendBinaryCopyOut(ChannelHandlerContext ctx, QueryResult result, int numCols) {
         ByteBuf hdr = ctx.alloc().buffer();
         hdr.writeByte('H');
@@ -152,37 +185,50 @@ class PgWireCopyHandler {
         for (int i = 0; i < numCols; i++) hdr.writeShort(1);
         ctx.write(hdr);
 
-        DataType[] colTypes = new DataType[numCols];
-        for (int i = 0; i < numCols; i++) colTypes[i] = result.getColumns().get(i).getType();
+        // The column objects (not just their types) go into the loop: an array column
+        // carries its element type on the Column, and encoding from the Column routes the
+        // value by element type, which is what pgjdbc expects -- the DataType switch alone
+        // only knows the two legacy array type codes.
+        Column[] cols = result.getColumns().toArray(new Column[0]);
 
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try {
-            // PGCOPY signature
-            baos.write(new byte[]{'P','G','C','O','P','Y','\n',(byte)0xFF,'\r','\n',0});
-            baos.write(new byte[]{0, 0, 0, 0}); // flags
-            baos.write(new byte[]{0, 0, 0, 0}); // header extension length
+        List<Object[]> rows = result.getRows();
+        // Header (11-byte signature + 8) plus per row: the 2-byte field count, per field a
+        // 4-byte length and a value assumed 8 bytes wide (longs, doubles, timestamps), and
+        // the 2-byte trailer. An average wider than 8 bytes only costs one growth.
+        int estimated = 19 + rows.size() * (2 + numCols * 12) + 2;
+        // The message frame ('d', then the 4-byte body length) is reserved first and its
+        // length written in place once the body is complete: the buffer is sent as-is, so
+        // the frame has to be part of it.
+        ByteBuf payload = ctx.alloc().buffer(estimated + 5);
+        payload.writeByte('d');
+        int bodyLengthIndex = payload.writerIndex();
+        payload.writeInt(0); // body length, filled in below
 
-            for (Object[] row : result.getRows()) {
-                PgWireBinaryCodec.writeInt16(baos, numCols);
-                for (int i = 0; i < numCols; i++) {
-                    Object val = row[i];
-                    if (val == null) {
-                        PgWireBinaryCodec.writeInt32(baos, -1);
-                    } else {
-                        byte[] encoded = PgWireBinaryCodec.encodeBinaryValue(val, colTypes[i]);
-                        PgWireBinaryCodec.writeInt32(baos, encoded.length);
-                        baos.write(encoded);
-                    }
+        // PGCOPY signature
+        payload.writeBytes(new byte[]{'P','G','C','O','P','Y','\n',(byte)0xFF,'\r','\n',0});
+        payload.writeInt(0); // flags
+        payload.writeInt(0); // header extension length
+
+        for (Object[] row : rows) {
+            payload.writeShort(numCols);
+            for (int i = 0; i < numCols; i++) {
+                Object val = row[i];
+                if (val == null) {
+                    payload.writeInt(-1);
+                } else {
+                    // The same encoder DataRow uses: length prefix plus value, straight
+                    // into the buffer, no per-value byte[] to hand back and copy again.
+                    PgWireBinaryCodec.writeBinaryValue(payload, val, cols[i]);
                 }
             }
-            PgWireBinaryCodec.writeInt16(baos, -1); // trailer
-        } catch (java.io.IOException e) {
-            throw new RuntimeException(e);
         }
+        payload.writeShort(-1); // trailer
 
-        sendCopyDataMessage(ctx, baos.toByteArray());
+        // The frame length covers itself plus the body: from the length field to the end.
+        payload.setInt(bodyLengthIndex, payload.writerIndex() - bodyLengthIndex);
+        sendCopyDataBuffer(ctx, payload);
         sendCopyDone(ctx);
-        PgWireHandler.sendCommandComplete(ctx, "COPY " + result.getRows().size());
+        PgWireHandler.sendCommandComplete(ctx, "COPY " + rows.size());
     }
 
     // ---- COPY FROM STDIN ----
@@ -241,16 +287,46 @@ class PgWireCopyHandler {
         copyFromExtended = extended;
     }
 
+    /**
+     * Upper bound on the bytes a single COPY FROM STDIN may accumulate.
+     *
+     * <p>Each incoming CopyData frame is itself capped by the decoder, but a client may send
+     * arbitrarily many frames before CopyDone. Without a total bound, one connection can grow
+     * the buffer without limit and exhaust the heap. 64 MB is well above any test fixture
+     * while keeping the worst-case allocation per COPY bounded.
+     */
+    private static final long COPY_BUFFER_LIMIT = 64L * 1024 * 1024;
+
+    /** Set once a COPY has exceeded its buffer budget, so later frames are ignored. */
+    private boolean copyLimitExceeded;
+
     /** Handle incoming CopyData message. */
     void handleCopyData(ChannelHandlerContext ctx, PgWireMessage msg) {
+        if (copyLimitExceeded) return;
         byte[] data = msg.getCopyData();
         if (data != null) {
+            if (copyBuffer.size() + (long) data.length > COPY_BUFFER_LIMIT) {
+                // Stop accumulating and fail the COPY. The connection stays usable after
+                // the error: the client still sends CopyDone/Sync, which we absorb below.
+                copyLimitExceeded = true;
+                copyBuffer.reset();
+                PgWireHandler.sendErrorSimple(ctx, "54000",
+                        "COPY FROM STDIN exceeds the " + COPY_BUFFER_LIMIT + " byte buffer limit");
+                if (copyFromExtended) owner.setErrorPendingUntilSync(ctx);
+                return;
+            }
             copyBuffer.write(data, 0, data.length);
         }
     }
 
     /** Handle CopyDone: parse and insert all collected data. */
     void handleCopyDone(ChannelHandlerContext ctx) {
+        // A COPY that already failed its buffer budget has an empty, unusable buffer.
+        // CopyDone still arrives from the client; absorb it without trying to parse.
+        if (copyLimitExceeded) {
+            copyLimitExceeded = false;
+            return;
+        }
         boolean extended = copyFromExtended;
         try {
             Set<Object[]> insertedRows = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -1061,12 +1137,29 @@ class PgWireCopyHandler {
 
     // ---- Wire helpers ----
 
+    /**
+     * Rows per CopyData message on the text/CSV COPY OUT path, in payload bytes. PostgreSQL
+     * bounds its copy output messages much the same way; the client reassembles the stream,
+     * so the split is invisible to it.
+     */
+    private static final int COPY_OUT_CHUNK_BYTES = 32 * 1024;
+
     private static void sendCopyDataMessage(ChannelHandlerContext ctx, byte[] data) {
         ByteBuf buf = ctx.alloc().buffer();
         buf.writeByte('d');
         buf.writeInt(4 + data.length);
         buf.writeBytes(data);
         ctx.write(buf);
+    }
+
+    /**
+     * Send an already-framed CopyData message. The binary COPY path builds its payload in
+     * one Netty buffer from the start (see {@link #sendBinaryCopyOut}), so it arrives here
+     * framed and ready instead of being copied out of a {@code ByteArrayOutputStream} a
+     * second time.
+     */
+    private static void sendCopyDataBuffer(ChannelHandlerContext ctx, ByteBuf framed) {
+        ctx.write(framed);
     }
 
     private static void sendCopyDone(ChannelHandlerContext ctx) {

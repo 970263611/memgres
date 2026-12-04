@@ -79,7 +79,7 @@ class PgDumpFromMemgresTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         port = memgres.getPort();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         // Populate with the reference schema + data
@@ -415,7 +415,7 @@ class PgDumpFromMemgresTest {
     static DumpResult runPgDump(String... extraArgs) throws Exception {
         List<String> cmd = new ArrayList<>(Cols.listOf(
                 PG_DUMP,
-                "-h", "localhost",
+                "-h", "127.0.0.1",
                 "-p", String.valueOf(port),
                 "-U", "memgres",
                 "-d", "memgres",
@@ -535,7 +535,7 @@ class PgDumpFromMemgresTest {
         assertNotNull(fullDump, "Full dump not available");
 
         try (Memgres m2 = Memgres.builder().port(0).build().start();
-             Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+             Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
             c2.setAutoCommit(true);
 
             // Restore the dump
@@ -587,7 +587,7 @@ class PgDumpFromMemgresTest {
         assertNotNull(fullDump, "Full dump not available");
 
         try (Memgres m2 = Memgres.builder().port(0).build().start();
-             Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), m2.getPassword())) {
+             Connection c2 = DriverManager.getConnection(m2.getJdbcUrl(), m2.getUser(), "")) {
             c2.setAutoCommit(true);
             restoreDump(c2, fullDump);
 

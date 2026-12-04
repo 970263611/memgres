@@ -25,7 +25,7 @@ class PgDumpMasterTransactionTest {
         memgres = Memgres.builder().port(0).build().start();
         setupConn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         setupConn.setAutoCommit(true);
         PgDumpFromMemgresTest.populateReferenceSchema(setupConn);
     }
@@ -40,7 +40,7 @@ class PgDumpMasterTransactionTest {
     void master_transaction_all_catalog_queries() throws Exception {
         Connection master = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         master.setAutoCommit(false);
 
         List<String> failedQueries = new ArrayList<>();

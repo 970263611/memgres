@@ -37,7 +37,7 @@ class GroupByValidationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE gbv_t (id int PRIMARY KEY, other text, n int NOT NULL)");
         exec("INSERT INTO gbv_t VALUES (1,'a',10),(2,'b',20)");

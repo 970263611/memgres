@@ -5,6 +5,8 @@ import com.memgres.engine.parser.ast.Expression;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Value-based key for row equality comparison in DISTINCT, UNION/INTERSECT/EXCEPT,
@@ -16,6 +18,8 @@ import java.util.List;
  * 2. False splits: 1.0 and 1.00 produce different toString but are equal numerics.
  */
 final class RowKey {
+
+    private static final Logger LOG = LoggerFactory.getLogger(RowKey.class);
     private final Object[] values;
     private final int hash;
 
@@ -154,7 +158,7 @@ final class RowKey {
                 BigDecimal da = toBigDecimal(a);
                 BigDecimal db = toBigDecimal(b);
                 if (da != null && db != null) return da.compareTo(db) == 0;
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { LOG.debug("row key comparison: numeric fallback for string values skipped", ignored); }
         }
         // bytea is stored as byte[], whose identity equals() would make every value its
         // own group; PG groups equal byte sequences together.

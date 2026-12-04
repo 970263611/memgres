@@ -28,7 +28,7 @@ class TemporalForeignKeyTest {
     @BeforeEach
     void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         // A temporal key indexes its scalar columns with gist, and gist has no class for a
         // scalar type until btree_gist adds one -- which is what PostgreSQL needs here too.
         exec("CREATE EXTENSION IF NOT EXISTS btree_gist");

@@ -28,7 +28,7 @@ class AggregateAndWindowCallPlacementTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE agc_t (g int, v int, s text)");
             st.execute("INSERT INTO agc_t VALUES (1, 10, 'a'), (1, 20, 'b'), (2, 30, 'c')");

@@ -46,7 +46,7 @@ class Round13BinaryCodecGapsTest {
         // binaryTransfer=true is on by default; keep explicit for clarity.
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?binaryTransfer=true",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 

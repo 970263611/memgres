@@ -22,7 +22,7 @@ class AdvancedFeaturesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
     }

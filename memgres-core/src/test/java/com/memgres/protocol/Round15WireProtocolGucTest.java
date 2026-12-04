@@ -29,7 +29,7 @@ class Round15WireProtocolGucTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -175,7 +175,7 @@ class Round15WireProtocolGucTest {
         // PG 18 sends ParameterStatus for DateStyle; pgjdbc disconnects on non-ISO (08006).
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'Postgres, MDY'"); }
@@ -191,7 +191,7 @@ class Round15WireProtocolGucTest {
     void datestyle_sql_disconnects_jdbc() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'SQL, MDY'"); }
@@ -207,7 +207,7 @@ class Round15WireProtocolGucTest {
     void datestyle_german_disconnects_jdbc() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'German'"); }

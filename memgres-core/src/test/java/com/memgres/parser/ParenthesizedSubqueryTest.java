@@ -23,7 +23,7 @@ class ParenthesizedSubqueryTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE src (id serial PRIMARY KEY, val int, label text)");
         exec("INSERT INTO src (val, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')");

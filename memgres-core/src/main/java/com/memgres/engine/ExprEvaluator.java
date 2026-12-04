@@ -90,6 +90,9 @@ class ExprEvaluator {
             Map<Expression, PrecomputedValueExpr> next) {
         Map<Expression, PrecomputedValueExpr> prior = levelFolded;
         levelFolded = next;
+        // Types resolved against the answers now replaced were resolved against a different
+        // question, so they are dropped rather than left to answer for it.
+        executor.clearDeclaredTypeMemo();
         return prior;
     }
 
@@ -144,7 +147,18 @@ class ExprEvaluator {
             PrecomputedValueExpr answered = levelFolded.get(expr);
             if (answered != null) return answered.value();
         }
-        if (expr instanceof Literal) return evalLiteral(((Literal) expr));
+        // A literal is constant for the whole statement, but it is written where a row is read:
+        // reading "100" back into an Integer (and, for a wide number, into a BigInteger) once per
+        // row made a filtered scan of 100k rows spend most of its time parsing two constants.
+        if (expr instanceof Literal) {
+            Object remembered = executor.memoLiteralValue(expr);
+            if (remembered != AstExecutor.MEMO_NOT_COMPUTED) {
+                return remembered == AstExecutor.MEMO_NULL ? null : remembered;
+            }
+            Object value = evalLiteral(((Literal) expr));
+            executor.memoizeLiteralValue(expr, value);
+            return value;
+        }
         // A value the engine computed earlier stands for itself.
         if (expr instanceof ComputedValue) return ((ComputedValue) expr).value();
         if (expr instanceof PrecomputedValueExpr) return ((PrecomputedValueExpr) expr).value();

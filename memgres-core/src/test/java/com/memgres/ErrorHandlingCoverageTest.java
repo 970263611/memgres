@@ -31,7 +31,7 @@ class ErrorHandlingCoverageTest {
     @BeforeEach
     void openConnection() throws Exception {
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test");
     }
 

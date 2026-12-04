@@ -28,7 +28,7 @@ class ProtocolStateManagementTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).maxConnections(20).build().start();
-        url = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        url = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
         try (Connection c = DriverManager.getConnection(url, "test", "test");
              Statement s = c.createStatement()) {
             s.execute("CREATE TABLE IF NOT EXISTS proto_test (id SERIAL PRIMARY KEY, name TEXT, value INT)");

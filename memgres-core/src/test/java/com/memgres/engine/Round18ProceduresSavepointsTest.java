@@ -29,7 +29,7 @@ class Round18ProceduresSavepointsTest {
         // rewriting it to SELECT * FROM p(?), which PostgreSQL refuses for a procedure.
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Enable two-phase commit (disabled by default like PG)
     }

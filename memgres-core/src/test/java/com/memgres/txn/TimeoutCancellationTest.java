@@ -20,7 +20,7 @@ class TimeoutCancellationTest {
 
     Connection newConn() throws SQLException {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }
@@ -72,9 +72,9 @@ class TimeoutCancellationTest {
 
     @Test void lock_timeout_with_contention() throws Exception {
         try (Connection c1 = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
              Connection c2 = DriverManager.getConnection(
-                     memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                     memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             c1.setAutoCommit(false);
             c2.setAutoCommit(false);
             c1.createStatement().execute("CREATE TABLE to_lock(id int PRIMARY KEY)");

@@ -46,7 +46,7 @@ class BooleanContextTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("DROP TABLE IF EXISTS bct_t CASCADE");
         exec("DROP TABLE IF EXISTS bct_u CASCADE");
@@ -496,7 +496,7 @@ class BooleanContextTest {
     @Test
     void aBoundParameterIsAConditionLikeAnyOther() throws Exception {
         try (Connection extended = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             try (java.sql.PreparedStatement ps = extended.prepareStatement(
                     "SELECT count(*) FROM bct_t WHERE b = ?")) {
                 ps.setBoolean(1, true);

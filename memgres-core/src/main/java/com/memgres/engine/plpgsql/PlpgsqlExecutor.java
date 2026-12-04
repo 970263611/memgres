@@ -1156,7 +1156,7 @@ public class PlpgsqlExecutor {
                 executeStatements(block.body(), scope);
                 // Body succeeded — release the savepoint
                 if (session != null) {
-                    try { session.internalReleaseSavepoint(subtxnSavepoint); } catch (Exception ignored) {}
+                    try { session.internalReleaseSavepoint(subtxnSavepoint); } catch (Exception ignored) { LOG.debug("plpgsql: subtransaction savepoint release failed (tolerated)", ignored); }
                     if (implicitTxnStarted && session.isInTransaction() && !session.isExplicitTransactionBlock()) {
                         session.commit();
                     }
@@ -1164,7 +1164,7 @@ public class PlpgsqlExecutor {
             } catch (ReturnSignal rs) {
                 // Release savepoint on normal RETURN
                 if (session != null) {
-                    try { session.internalReleaseSavepoint(subtxnSavepoint); } catch (Exception ignored) {}
+                    try { session.internalReleaseSavepoint(subtxnSavepoint); } catch (Exception ignored) { LOG.debug("plpgsql: subtransaction savepoint release failed (tolerated)", ignored); }
                     if (implicitTxnStarted && session.isInTransaction() && !session.isExplicitTransactionBlock()) {
                         session.commit();
                     }
@@ -1179,7 +1179,7 @@ public class PlpgsqlExecutor {
             } catch (MemgresException e) {
                 // Rollback to savepoint to undo changes made in the try body (subtransaction rollback)
                 if (session != null) {
-                    try { session.internalRollbackToSavepoint(subtxnSavepoint); } catch (Exception ignored) {}
+                    try { session.internalRollbackToSavepoint(subtxnSavepoint); } catch (Exception ignored) { LOG.debug("plpgsql: subtransaction rollback to savepoint failed (tolerated)", ignored); }
                 }
                 String sqlState = e.getSqlState() != null ? e.getSqlState() : "P0001";
                 for (PlpgsqlStatement.ExceptionHandler handler : block.exceptionHandlers()) {
@@ -1202,7 +1202,7 @@ public class PlpgsqlExecutor {
             } catch (RuntimeException e) {
                 // Rollback to savepoint to undo changes made in the try body (subtransaction rollback)
                 if (session != null) {
-                    try { session.internalRollbackToSavepoint(subtxnSavepoint); } catch (Exception ignored) {}
+                    try { session.internalRollbackToSavepoint(subtxnSavepoint); } catch (Exception ignored) { LOG.debug("plpgsql: subtransaction rollback to savepoint failed (tolerated)", ignored); }
                 }
                 // Handle Java exceptions (like ArithmeticException for / by zero)
                 String sqlState = mapJavaExceptionToSqlState(e);
@@ -1407,7 +1407,7 @@ public class PlpgsqlExecutor {
      */
     private void releaseSubtxnSavepoint(String savepoint, boolean implicitTxnStarted) {
         if (session != null) {
-            try { session.internalReleaseSavepoint(savepoint); } catch (Exception ignored) {}
+            try { session.internalReleaseSavepoint(savepoint); } catch (Exception ignored) { LOG.debug("plpgsql: savepoint release failed (tolerated)", ignored); }
             if (implicitTxnStarted && session.isInTransaction() && !session.isExplicitTransactionBlock()) {
                 session.commit();
             }
@@ -4558,7 +4558,7 @@ public class PlpgsqlExecutor {
                                 appendValue(sb, elem);
                                 i += 3; // skip [, idx, ]
                                 continue;
-                            } catch (NumberFormatException ignored) {}
+                            } catch (NumberFormatException ignored) { LOG.debug("plpgsql: array subscript parse skipped", ignored); }
                         }
                         if (val instanceof Map) {
                             @SuppressWarnings("unchecked")

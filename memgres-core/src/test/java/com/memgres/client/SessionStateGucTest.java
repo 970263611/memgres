@@ -18,7 +18,7 @@ class SessionStateGucTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
     @AfterAll static void tearDown() throws Exception { if (conn != null) conn.close(); if (memgres != null) memgres.close(); }
@@ -120,7 +120,7 @@ class SessionStateGucTest {
         // PG 18 sends ParameterStatus for DateStyle; pgjdbc disconnects on non-ISO (08006).
         // Memgres now matches this behavior.
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'German'"); }
@@ -134,7 +134,7 @@ class SessionStateGucTest {
 
     @Test void datestyle_sql_disconnects_jdbc() throws Exception {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'SQL, MDY'"); }
@@ -148,7 +148,7 @@ class SessionStateGucTest {
 
     @Test void datestyle_postgres_disconnects_jdbc() throws Exception {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(true);
         try {
             try (Statement s = c.createStatement()) { s.execute("SET DateStyle = 'Postgres, MDY'"); }

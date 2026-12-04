@@ -33,7 +33,7 @@ class WhatASeriesCostsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
     }
 
     @AfterAll
@@ -57,9 +57,17 @@ class WhatASeriesCostsTest {
         return out;
     }
 
-    /** One row of a very long series is one row's worth of work. */
+    /**
+     * One row of a very long series is one row's worth of work.
+     *
+     * <p>The timeout guards laziness, not throughput: a series that is materialized before the
+     * LIMIT applies allocates twenty million rows and cannot finish in any time the test would
+     * tolerate. The bound is generous (two minutes) because a busy CI machine slows the
+     * generator several-fold while the lazy path still costs only the rows it yields -- the
+     * feature under test holds far below this, and only its absence exceeds it.
+     */
     @Test
-    @Timeout(30)
+    @Timeout(120)
     void whatOneRowOfALongSeriesCosts() throws SQLException {
         assertEquals("1", one("SELECT generate_series(1, 20000000) AS g LIMIT 1"));
         assertEquals("1", one("SELECT g FROM (SELECT generate_series(1, 20000000) AS g) t LIMIT 1"));

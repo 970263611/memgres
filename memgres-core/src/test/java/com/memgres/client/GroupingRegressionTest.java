@@ -50,7 +50,7 @@ class GroupingRegressionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE gre_f (id int PRIMARY KEY, a int, b text, d date, n numeric(10,2))");
         exec("INSERT INTO gre_f VALUES (1,10,'x',DATE '2020-01-01',1.5),"

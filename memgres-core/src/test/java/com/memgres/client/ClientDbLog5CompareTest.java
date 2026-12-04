@@ -27,7 +27,7 @@ public class ClientDbLog5CompareTest {
         }
     }
 
-    static final String PG_BASE_URL = "jdbc:postgresql://localhost:5432/memgrestest?preferQueryMode=simple";
+    static final String PG_BASE_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
     static final String PG_USER = "memgres";
     static final String PG_PASS = "memgres";
 
@@ -46,7 +46,7 @@ public class ClientDbLog5CompareTest {
     public void runComparison() throws Exception {
         Memgres memgres = Memgres.builder().port(0).build().start();
         String memBaseUrl = memgres.getJdbcUrl() + "?preferQueryMode=simple";
-        Connection memConn = DriverManager.getConnection(memBaseUrl, memgres.getUser(), memgres.getPassword());
+        Connection memConn = DriverManager.getConnection(memBaseUrl, memgres.getUser(), "");
         memConn.setAutoCommit(true);
 
         Connection pgConn = DriverManager.getConnection(PG_BASE_URL, PG_USER, PG_PASS);

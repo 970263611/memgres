@@ -865,10 +865,12 @@ class CatalogConstraintBuilder {
     }
 
     /**
-     * 这一列的 pg_attrdef 行是否真的引用了这条序列。pg_dump 只认「默认值 → 序列」这条边，
-     * 边写错了它就会把一个不是 serial 的默认值当成 serial 拆出来，所以这里按两件事判断：
-     * 默认值文本里写着这条序列的名字，或者列本身就是 SERIAL 家族（默认值按约定指向
-     * {@code 表_列_seq}）。
+     * Whether the pg_attrdef row of this column really references this sequence. pg_dump
+     * recognises a serial column only through the "default -> sequence" edge of pg_depend;
+     * write that edge wrongly and it tears a plain default apart as if it were a serial,
+     * so the answer rests on two things: the default text spells the sequence's name, or
+     * the column itself is of the SERIAL family, whose default points at the conventional
+     * {@code table_column_seq} by agreement.
      */
     private static boolean defaultReferencesSequence(Column c, Table t, Sequence seq) {
         if (c == null) return false;
@@ -926,11 +928,13 @@ class CatalogConstraintBuilder {
                     String deptype = isIdentityColumn(ownerCol) ? "i" : "a";
                     table.insertRow(new Object[]{pgClassOid, seqOid, 0, pgClassOid, ownerTblOid,
                             colIdx, deptype});
-                    // 列默认值（pg_attrdef 行）对序列的依赖：pg_dump 认 serial 靠的就是
-                    // classid=pg_attrdef → refobjid=序列 这条边。缺了它，pg_dump 把默认值
-                    // 内联进 CREATE TABLE 且把 CREATE SEQUENCE 排到建表之后，还原进真实
-                    // PostgreSQL 时默认值引用的序列还不存在，整库还原失败。
-                    // 身份列没有 pg_attrdef 行（见 buildPgAttrdef），不必记。
+                    // The column default (its pg_attrdef row) depends on the sequence:
+                    // pg_dump recognises a serial through the classid=pg_attrdef ->
+                    // refobjid=sequence edge alone. Without it, pg_dump inlines the default
+                    // into CREATE TABLE and orders CREATE SEQUENCE after the table, so a
+                    // restore into real PostgreSQL references a sequence that does not
+                    // exist yet and the whole restore fails. An identity column has no
+                    // pg_attrdef row (see buildPgAttrdef), so none is recorded for it.
                     if (!isIdentityColumn(ownerCol) && defaultReferencesSequence(ownerCol, ownerTbl, seq)) {
                         int attrdefOid = oids.oid("attrdef:" + ownerTbl.getName() + "." + ownerCol.getName());
                         int pgAttrdefClassOid = oids.oid("rel:pg_catalog.pg_attrdef");
@@ -1155,7 +1159,8 @@ class CatalogConstraintBuilder {
         };
         for (String[] nc : builtinNsComments) {
             if (database.getComments().containsKey("schema:" + nc[0])) continue;
-            // 内置命名空间（pg_catalog/pg_toast）不在 database.getSchemas() 里，但 OID 一定已发。
+            // Built-in namespaces (pg_catalog/pg_toast) are not in database.getSchemas(),
+            // but their OIDs are always already issued.
             table.insertRow(new Object[]{oids.oid("ns:" + nc[0]), pgNamespaceClassOidNs, 0, nc[1], 1});
         }
 

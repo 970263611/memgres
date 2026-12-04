@@ -27,7 +27,7 @@ class SetOperationArmTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE soa_t (g int, v int)");
             st.execute("INSERT INTO soa_t VALUES (1, 10), (1, 20), (2, 30)");

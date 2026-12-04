@@ -30,7 +30,7 @@ class WhatTheCatalogueKnowsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
     }
 
     @AfterAll
@@ -138,7 +138,7 @@ class WhatTheCatalogueKnowsTest {
     void aParameterNobodySupplied() throws SQLException {
         try (Connection simple = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             for (String written : new String[]{"$1", "$70000", "$2000000000"}) {
                 try (Statement s = simple.createStatement()) {
                     s.execute("SELECT " + written);

@@ -7,6 +7,8 @@ import com.memgres.engine.parser.ast.*;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Evaluates catalog and system-information function calls (pg_typeof, current_database,
@@ -15,6 +17,8 @@ import java.util.*;
  */
 class CatalogSystemFunctions {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(CatalogSystemFunctions.class);
     /** A function declared to return void answers with this, never with NULL. */
     static final Object VOID_RESULT = "";
 
@@ -551,7 +555,7 @@ class CatalogSystemFunctions {
                                     if (brVal instanceof BigDecimal) hasFloat = true;
                                     else if (brVal instanceof Integer) hasInt = true;
                                 }
-                            } catch (Exception ignored) {}
+                            } catch (Exception ignored) { LOG.debug("catalog introspection: expression type detection skipped", ignored); }
                         }
                     }
                     if (hasInt && hasFloat) return "numeric";
@@ -817,7 +821,8 @@ class CatalogSystemFunctions {
                 return Cols.listOf();
             }
             case "pg_export_snapshot":
-                return executor.database.exportSnapshot();
+                // The snapshot must reflect what the calling transaction can see.
+                return executor.database.exportSnapshot(executor.session);
             case "pg_stat_clear_snapshot": {
                 return VOID_RESULT;
             }

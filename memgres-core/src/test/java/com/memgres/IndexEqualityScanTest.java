@@ -44,7 +44,7 @@ class IndexEqualityScanTest {
 
     private static Connection connect() throws SQLException {
         return DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test", "test", "test");
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test", "test", "test");
     }
 
     private static void exec(Connection c, String sql) throws SQLException {

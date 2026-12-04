@@ -32,7 +32,7 @@ class PhantomOperatorsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE pho (id int PRIMARY KEY, p point, l lseg, b box)");
         exec("INSERT INTO pho VALUES (1,'(1,2)','[(0,0),(1,1)]','((0,0),(2,2))')");

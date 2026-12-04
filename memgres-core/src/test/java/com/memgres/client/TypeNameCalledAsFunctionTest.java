@@ -31,7 +31,7 @@ class TypeNameCalledAsFunctionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE DOMAIN fes_dom AS integer");
         exec("CREATE TYPE fes_enum AS ENUM ('a','b')");

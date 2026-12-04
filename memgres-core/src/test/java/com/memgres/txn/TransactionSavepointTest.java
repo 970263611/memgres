@@ -22,7 +22,7 @@ class TransactionSavepointTest {
 
     Connection newConn() throws SQLException {
         Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         c.setAutoCommit(false);
         return c;
     }
@@ -246,13 +246,13 @@ class TransactionSavepointTest {
 
     @Test void autocommit_each_statement_committed() throws Exception {
         try (Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             c.setAutoCommit(true);
             c.createStatement().execute("CREATE TABLE tx_auto(id int)");
             c.createStatement().execute("INSERT INTO tx_auto VALUES (1)");
             // Open new connection to verify persistence
             try (Connection c2 = DriverManager.getConnection(
-                    memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                    memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
                 c2.setAutoCommit(true);
                 try (ResultSet rs = c2.createStatement().executeQuery("SELECT count(*) FROM tx_auto")) {
                     assertTrue(rs.next());

@@ -29,7 +29,7 @@ class TypeResidualTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE tr_t (id int PRIMARY KEY, s text, v varchar(10), n int, b bigint)");

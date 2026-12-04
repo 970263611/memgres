@@ -18,7 +18,7 @@ public class RawWireClient implements Closeable {
     private final OutputStream out;
 
     public RawWireClient(int port) throws IOException {
-        socket = new Socket("localhost", port);
+        socket = new Socket("127.0.0.1", port);
         socket.setSoTimeout(1200);
         socket.setTcpNoDelay(true);
         in = socket.getInputStream();

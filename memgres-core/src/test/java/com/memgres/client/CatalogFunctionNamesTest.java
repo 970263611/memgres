@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * What pg_proc says this server can do, measured against PostgreSQL 18.
  *
  * <p>Every expected value here was read from the reference server
- * {@code jdbc:postgresql://localhost:5432/memgrestest}, not from memgres. A pg_proc row is a claim
+ * {@code jdbc:postgresql://127.0.0.1:5432/memgrestest}, not from memgres. A pg_proc row is a claim
  * a client acts on — pgjdbc answers {@code DatabaseMetaData.getFunctions} from it, {@code
  * ::regproc} resolves through it, psql's \\df reads it — so a name listed there that PostgreSQL
  * has nowhere is worse than a missing one: the client writes a call the real server rejects.
@@ -41,7 +41,7 @@ class CatalogFunctionNamesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 

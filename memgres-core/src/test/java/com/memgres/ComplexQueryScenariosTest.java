@@ -30,7 +30,7 @@ class ComplexQueryScenariosTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test");
         // Load and execute the schema setup SQL
         try (InputStream is = ComplexQueryScenariosTest.class.getResourceAsStream("/complex-query-scenarios.sql");

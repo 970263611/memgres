@@ -32,7 +32,7 @@ class CursorValuesAndRefcursorTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE cvr_t (id int PRIMARY KEY)");
         exec("INSERT INTO cvr_t VALUES (1),(2)");

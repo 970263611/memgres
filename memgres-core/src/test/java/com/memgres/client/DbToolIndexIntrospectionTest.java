@@ -27,7 +27,7 @@ class DbToolIndexIntrospectionTest {
 
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE idx_test(id serial PRIMARY KEY, name text NOT NULL, val int)");

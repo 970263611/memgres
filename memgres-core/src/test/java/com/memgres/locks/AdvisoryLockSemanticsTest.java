@@ -38,7 +38,7 @@ class AdvisoryLockSemanticsTest {
     }
 
     private static Connection open() throws SQLException {
-        return DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        return DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     private static void exec(Connection c, String sql) throws SQLException {

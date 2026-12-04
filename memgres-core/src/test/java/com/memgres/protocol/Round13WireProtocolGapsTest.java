@@ -35,7 +35,7 @@ class Round13WireProtocolGapsTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -259,7 +259,7 @@ class Round13WireProtocolGapsTest {
         // (or at least NOT crash when the driver sends it).
         Properties p = new Properties();
         p.setProperty("user", memgres.getUser());
-        p.setProperty("password", memgres.getPassword());
+        p.setProperty("password", "");
         // PG driver's internal protocol version negotiation is automatic —
         // we just confirm a baseline connection works.
         try (Connection c = DriverManager.getConnection(memgres.getJdbcUrl(), p);
@@ -270,19 +270,18 @@ class Round13WireProtocolGapsTest {
     }
 
     // =========================================================================
-    // F. SCRAM-SHA-256 advert
+    // F. No authentication method is negotiated
     // =========================================================================
 
     @Test
-    void password_authMethod_is_scramSha256_notMd5() throws SQLException {
-        // Force driver to only offer SCRAM-SHA-256; connection must succeed.
+    void connectionSucceedsWithoutNegotiatingAnAuthMethod() throws SQLException {
+        // The server answers AuthenticationOk immediately, so no SASL or MD5 exchange takes
+        // place whatever the client offers. A driver that prefers channel binding must still
+        // connect: there is no method to prefer.
         Properties p = new Properties();
         p.setProperty("user", memgres.getUser());
-        p.setProperty("password", memgres.getPassword());
+        p.setProperty("password", "");
         p.setProperty("channelBinding", "prefer");
-        // Password encryption hint isn't something the driver enforces on
-        // the client side; we just verify that the default auth doesn't throw
-        // "unsupported auth method".
         try (Connection c = DriverManager.getConnection(memgres.getJdbcUrl(), p)) {
             assertTrue(c.isValid(2));
         }

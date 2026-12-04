@@ -117,7 +117,7 @@ class DeadlockVictimAndBlockingReadTest {
 
     private Connection open() throws SQLException {
         Connection c = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         opened.add(c);
         try (Statement st = c.createStatement()) {

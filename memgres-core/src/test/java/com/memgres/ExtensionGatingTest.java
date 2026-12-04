@@ -18,7 +18,7 @@ class ExtensionGatingTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -38,7 +38,7 @@ class ExtensionGatingTest {
     @Test void extension_functions_are_not_in_pg_proc_until_installed() throws SQLException {
         Memgres fresh = Memgres.builder().port(0).build().start();
         try (Connection c = DriverManager.getConnection(fresh.getJdbcUrl() + "?preferQueryMode=simple",
-                fresh.getUser(), fresh.getPassword());
+                fresh.getUser(), "");
              Statement s = c.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT count(*)::int FROM pg_proc"
                     + " WHERE proname IN ('gen_salt','crypt','digest','hmac','gen_random_bytes',"
@@ -210,7 +210,7 @@ class ExtensionGatingTest {
             Memgres fresh = Memgres.builder().port(0).build().start();
             try (Connection c = DriverManager.getConnection(
                     fresh.getJdbcUrl() + "?preferQueryMode=simple",
-                    fresh.getUser(), fresh.getPassword())) {
+                    fresh.getUser(), "")) {
                 c.setAutoCommit(true);
                 try (Statement st = c.createStatement()) {
                     st.executeQuery(sql);

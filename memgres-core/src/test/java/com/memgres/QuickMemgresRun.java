@@ -6,7 +6,7 @@ import java.sql.*;
 public class QuickMemgresRun {
     public static void main(String[] args) throws Exception {
         Memgres m = Memgres.builder().port(0).build().start();
-        Connection conn = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword());
+        Connection conn = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "");
         conn.setAutoCommit(true);
         var results = SqlVerifyHarness.runAll(conn);
         SqlVerifyHarness.saveResults(results, Path.of("memgres-core/src/test/resources/sql-verify/memgres-results.txt"));

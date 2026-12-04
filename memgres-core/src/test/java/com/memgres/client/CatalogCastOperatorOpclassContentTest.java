@@ -44,7 +44,7 @@ class CatalogCastOperatorOpclassContentTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("CREATE TABLE coc_t (i int, s text, d date, u uuid, j jsonb, PRIMARY KEY (i))");

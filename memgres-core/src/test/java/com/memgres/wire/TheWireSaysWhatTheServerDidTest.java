@@ -34,7 +34,7 @@ class TheWireSaysWhatTheServerDidTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         wire = new WireTalk("127.0.0.1", memgres.getPort(), memgres.getUser(), "memgres",
-                memgres.getPassword());
+                "");
     }
 
     @AfterAll

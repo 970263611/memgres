@@ -23,7 +23,7 @@ class LockingSyntaxTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE lock_t(id int PRIMARY KEY, status text, priority int, payload text)");
         exec("INSERT INTO lock_t VALUES (1,'ready',10,'a'),(2,'ready',5,'b'),(3,'done',1,'c')");

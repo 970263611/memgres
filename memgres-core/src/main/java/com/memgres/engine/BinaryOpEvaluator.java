@@ -5,12 +5,16 @@ import com.memgres.engine.util.Cols;
 import com.memgres.engine.parser.ast.*;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Evaluates binary expressions, extracted from AstExecutor.
  */
 class BinaryOpEvaluator {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(BinaryOpEvaluator.class);
     private final AstExecutor executor;
 
     BinaryOpEvaluator(AstExecutor executor) {
@@ -871,6 +875,45 @@ class BinaryOpEvaluator {
     }
 
     /**
+     * The type name a whole-number literal is declared with, worked out once per statement.
+     *
+     * <p>Which of int4/int8/numeric it is depends on the digits written, and reading them cost a
+     * {@link java.math.BigInteger} per operand per row. The answer is the same for every row of a
+     * statement, so it is worth remembering for the length of one.
+     */
+    private String literalIntegerType(Literal lit) {
+        String remembered = executor.memoLiteralType(lit);
+        if (remembered != null) return remembered;
+        String type = ExprEvaluator.integerLiteralType(lit).toRegtypeDisplay();
+        executor.memoizeLiteralType(lit, type);
+        return type;
+    }
+
+    /**
+     * What one operator node was last decided to be, and over which operand types.
+     *
+     * <p>The same node is evaluated once per row with the same operand types unless something in
+     * the statement types them differently, so the whole judgement -- catalogue lookups, the
+     * operator table walk, the user-operator search -- is worth keeping for the length of one
+     * statement. The names are part of the entry: two rows can reach one node with different
+     * types (a polymorphic call, a union arm), and then the judgement is made again.
+     */
+    private static final class OperatorVerdict {
+        final String spelling;
+        final String leftName;
+        final String rightName;
+        /** The refusal this pair earned, or null when the operator exists. */
+        final MemgresException refusal;
+
+        OperatorVerdict(String spelling, String leftName, String rightName, MemgresException refusal) {
+            this.spelling = spelling;
+            this.leftName = leftName;
+            this.rightName = rightName;
+            this.refusal = refusal;
+        }
+    }
+
+    /**
      * Refuse an operator PostgreSQL has no pg_operator row for over these operand types. Choosing
      * an operator from the runtime classes of the two values instead let {@code 1 || 2},
      * {@code money + 1} and {@code date LIKE '2020%'} all run.
@@ -880,6 +923,17 @@ class BinaryOpEvaluator {
         if (spelling == null) return;
         String leftName = declaredTypeForResolution(bin.left(), ctx);
         String rightName = declaredTypeForResolution(bin.right(), ctx);
+        Object remembered = executor.memoOperatorVerdict(bin);
+        if (remembered instanceof OperatorVerdict) {
+            OperatorVerdict already = (OperatorVerdict) remembered;
+            if (already.spelling.equals(spelling)
+                    && java.util.Objects.equals(already.leftName, leftName)
+                    && java.util.Objects.equals(already.rightName, rightName)) {
+                if (already.refusal == null) return;
+                // A fresh throwable, so the report names the row that actually met the bad pair.
+                throw new MemgresException(already.refusal.getMessage(), already.refusal.getSqlState());
+            }
+        }
         int left = operandTypeOid(leftName, bin.left());
         int right = operandTypeOid(rightName, bin.right());
         if (left < 0 || right < 0) return;
@@ -894,13 +948,24 @@ class BinaryOpEvaluator {
         // An operator somebody created is an operator, and the catalogue this rule reads holds
         // only the ones PostgreSQL ships. Refused against that list alone, a "#" declared for two
         // texts was reported as not existing before it was ever looked for.
-        if (userOperatorExists(spelling, leftName, rightName)) return;
+        if (userOperatorExists(spelling, leftName, rightName)) {
+            executor.memoizeOperatorVerdict(bin, new OperatorVerdict(spelling, leftName, rightName, null));
+            return;
+        }
         MemgresException refusal =
                 OperatorResolution.refusalFor(spelling, left, right, leftName, rightName);
+        executor.memoizeOperatorVerdict(bin,
+                new OperatorVerdict(spelling, leftName, rightName, refusal));
         if (refusal != null) throw refusal;
     }
 
-    /** Whether the database carries an operator of this spelling that these operands reach. */
+    /**
+     * Whether the database carries an operator of this spelling that these operands reach.
+     *
+     * <p>The answer is a property of the catalogue, not of the row, so it is remembered for the
+     * statement: a query over a table of a million rows asked the same question a million times,
+     * and each asking walked the operator table.</p>
+     */
     private boolean userOperatorExists(String spelling, String leftName, String rightName) {
         if (leftName == null || rightName == null) return false;
         if (executor.database.getOperatorsByName(spelling).isEmpty()) return false;
@@ -921,17 +986,26 @@ class BinaryOpEvaluator {
                         && ((Literal) expr).literalType() == Literal.LiteralType.NULL);
             return untyped ? OperatorResolution.UNKNOWN : -1;
         }
+        // The name a column is declared with does not change while a statement runs, so the
+        // catalogue lookups behind this (and the lowercasing and trimming in front of them) are
+        // done once per distinct name rather than once per row.
+        Integer remembered = executor.memoOperandOid(declared);
+        if (remembered != null) return remembered.intValue();
         String bare = declared.toLowerCase(java.util.Locale.ROOT).trim();
         int paren = bare.indexOf('(');
         if (paren > 0) bare = bare.substring(0, paren).trim();
+        int oid;
         if (executor.database != null
                 && (executor.database.getCustomEnum(bare) != null
                     || executor.database.isCompositeType(bare)
                     || executor.database.isDomain(bare))) {
-            return -1;
+            oid = -1;
+        } else {
+            DataType type = DataType.fromPgName(bare);
+            oid = type == null ? -1 : type.getOid();
         }
-        DataType type = DataType.fromPgName(bare);
-        return type == null ? -1 : type.getOid();
+        executor.memoizeOperandOid(declared, Integer.valueOf(oid));
+        return oid;
     }
 
     /** The numeric types arithmetic widens through, narrowest first. */
@@ -1009,7 +1083,34 @@ class BinaryOpEvaluator {
      * PostgreSQL runs — {@code sub.rn >= 1} over a window function, say — and that is a worse
      * failure than the permissiveness this rule removes.
      */
+    /**
+     * The type name an operand is declared with, which is what operator resolution is decided on.
+     *
+     * <p>Asked of an expression once per row, answered from the same expression's shape every
+     * time: a column's declared type, a cast's target, a literal's narrowest type. The answer is
+     * kept for the length of the statement, so a scan resolves each operand once rather than once
+     * per row. Anything that can change an answer within a statement -- a query level folding an
+     * aggregate into a value -- drops the map before it does (see
+     * {@link ExprEvaluator#swapLevelFolded}).</p>
+     */
     String declaredTypeForResolution(Expression expr, RowContext ctx) {
+        // Only a literal's declared type is a function of the node alone. A column's declared
+        // type is read from the catalogue, and the catalogue a query runs against can be typed
+        // more precisely as the statement goes -- confkey[pos] resolves through the int2vector
+        // rule only once the catalog relation carries its real column types, where the first
+        // resolution fell back to inference. Caching an early answer there pinned "text" over
+        // "smallint" for the rest of the statement, so column-backed questions stay uncached.
+        if (!(expr instanceof Literal)) return declaredTypeUncached(expr, ctx);
+        Object remembered = executor.memoDeclaredType(expr);
+        if (remembered != AstExecutor.MEMO_NOT_COMPUTED) {
+            return remembered == AstExecutor.MEMO_NULL ? null : (String) remembered;
+        }
+        String type = declaredTypeUncached(expr, ctx);
+        executor.memoizeDeclaredType(expr, type);
+        return type;
+    }
+
+    private String declaredTypeUncached(Expression expr, RowContext ctx) {
         // A call an enclosing query level has already answered is of the type it answered with.
         // Its arguments name that level's columns, which this one cannot read, so asking what it
         // would resolve to here asks about a call nothing here defines.
@@ -1058,7 +1159,7 @@ class BinaryOpEvaluator {
                 // that is the type a call is resolved against: make_time is declared over integer
                 // and a literal too wide for one reaches no signature it has.
                 case INTEGER:
-                    return ExprEvaluator.integerLiteralType((Literal) expr).toRegtypeDisplay();
+                    return literalIntegerType((Literal) expr);
                 case FLOAT: return "numeric";
                 case BOOLEAN: return "boolean";
                 case BIT_STRING: return "bit";
@@ -1956,8 +2057,8 @@ class BinaryOpEvaluator {
         if (v instanceof Number) return (Number) v;
         if (v instanceof String) {
             String s = ((String) v).trim();
-            try { return Long.valueOf(s); } catch (NumberFormatException ignored) { }
-            try { return Double.valueOf(s); } catch (NumberFormatException ignored) { }
+            try { return Long.valueOf(s); } catch (NumberFormatException ignored) { LOG.debug("string-to-numeric coercion: '{}' not a bigint, trying decimal", s, ignored); }
+            try { return Double.valueOf(s); } catch (NumberFormatException ignored) { LOG.debug("string-to-numeric coercion: '{}' not a decimal", s, ignored); }
         }
         return null;
     }

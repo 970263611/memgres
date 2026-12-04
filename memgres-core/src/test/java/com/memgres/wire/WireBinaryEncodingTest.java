@@ -28,7 +28,7 @@ class WireBinaryEncodingTest {
     private Connection textConn() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }
@@ -36,7 +36,7 @@ class WireBinaryEncodingTest {
     private Connection binaryConn() throws SQLException {
         Connection c = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?binaryTransfer=true&prepareThreshold=1",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

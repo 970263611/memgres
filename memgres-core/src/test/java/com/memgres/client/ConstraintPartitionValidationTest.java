@@ -23,7 +23,7 @@ class ConstraintPartitionValidationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE dcp_pk (ptest1 int, ptest2 text, primary key(ptest1, ptest2))");
         exec("CREATE TABLE dcp_fk (ftest1 int, ftest2 text)");

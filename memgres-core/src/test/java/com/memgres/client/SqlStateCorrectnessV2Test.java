@@ -21,7 +21,7 @@ class SqlStateCorrectnessV2Test {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
 
         // Setup tables, types, and objects needed for tests

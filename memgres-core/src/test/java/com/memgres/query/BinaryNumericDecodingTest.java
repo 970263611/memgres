@@ -22,7 +22,7 @@ class BinaryNumericDecodingTest {
     Connection newConn() throws SQLException {
         // Use extended query mode (default) to exercise binary codec
         return DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     @Test void tiny_numeric_0_00001() throws Exception {

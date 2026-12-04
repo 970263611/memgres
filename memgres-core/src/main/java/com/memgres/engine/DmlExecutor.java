@@ -6,6 +6,8 @@ import com.memgres.engine.parser.ast.*;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles DML statement execution: INSERT, UPDATE, DELETE, MERGE, COPY.
@@ -14,6 +16,8 @@ import java.util.stream.Collectors;
  */
 class DmlExecutor {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(DmlExecutor.class);
     private final AstExecutor executor;
     private final DmlConflictHelper conflictHelper;
     private final DmlPartitionHelper partitionHelper;
@@ -1147,6 +1151,42 @@ class DmlExecutor {
         Map<Table, List<RowImage>> insSnapshot = !anyRowTriggers(insertRowTriggers) ? null
                 : snapshotTargetTables(collectTargetTables(table));
         try {
+        // The column each target position writes, the column object behind it, and the
+        // subscripts written on it, are the same for every row the statement carries: they
+        // are resolved once here instead of once per row per column. Only the lookup moves
+        // -- every error the original position raised (unknown column, generated column,
+        // identity column) is still raised from there, on the same row and column it was
+        // raised for before, so an empty VALUES list still reports nothing and a bad value
+        // in row 1 still reports before the generated-column refusal in row 2 would.
+        Column[] insertGenCols = null;
+        int[] insertColIdx = null;
+        List<SubscriptExpr.Subscript>[] insertSubscripts = null;
+        boolean[] insertIdentityAlways = null;
+        boolean[] insertIdentityByDefault = null;
+        if (insertColumns != null) {
+            int n = insertColumns.size();
+            insertColIdx = new int[n];
+            insertGenCols = new Column[n];
+            insertSubscripts = new List[n];
+            for (int i = 0; i < n; i++) {
+                String colName = mapViewColumn(insertColumns.get(i));
+                insertColIdx[i] = table.getColumnIndex(colName);
+                insertGenCols[i] = insertColIdx[i] >= 0 ? table.getColumns().get(insertColIdx[i]) : null;
+                insertSubscripts[i] = stmt.columnSubscripts() == null || i >= stmt.columnSubscripts().size()
+                        ? null : stmt.columnSubscripts().get(i);
+            }
+        } else {
+            insertGenCols = table.getColumns().toArray(new Column[0]);
+        }
+        List<Column> insertTableCols = table.getColumns();
+        insertIdentityAlways = new boolean[insertTableCols.size()];
+        insertIdentityByDefault = new boolean[insertTableCols.size()];
+        for (int i = 0; i < insertTableCols.size(); i++) {
+            String def = insertTableCols.get(i).getDefaultValue();
+            if (def == null) continue;
+            insertIdentityAlways[i] = def.contains("__identity__:always");
+            insertIdentityByDefault[i] = def.contains("__identity__:bydefault");
+        }
         int valueRowIdx = -1;
         for (List<Expression> valueRow : valueRows) {
             valueRowIdx++;
@@ -1158,45 +1198,47 @@ class DmlExecutor {
             Object[] row = new Object[table.getColumns().size()];
 
             // Fill provided values FIRST (with type coercion); validates before consuming serials
-            Set<Integer> filledCols = new HashSet<>();
+            // Which positions this row wrote, tracked as a bit set: the row loop touches it
+            // several times per column (write, identity checks, enum wrap, default fill) and
+            // a hash set boxed and hashed every touch. Iteration order differs from the hash
+            // set's, but these loops only test and clear flags -- no loop depended on the
+            // hash order, and ascending column order is the order PostgreSQL reports anyway.
+            java.util.BitSet filledCols = new java.util.BitSet();
             if (insertColumns != null) {
                 for (int i = 0; i < insertColumns.size() && i < valueRow.size(); i++) {
                     // Skip DEFAULT keyword; let the serial/default logic handle it
                     if (valueRow.get(i) instanceof Literal && ((Literal) valueRow.get(i)).literalType() == Literal.LiteralType.DEFAULT) continue;
-                    String colName = mapViewColumn(insertColumns.get(i));
-                    int colIdx = table.getColumnIndex(colName);
+                    int colIdx = insertColIdx[i];
                     if (colIdx < 0) {
                         throw new MemgresException("Column not found: " + insertColumns.get(i));
                     }
                     // Reject explicit writes to GENERATED ALWAYS AS ... STORED columns
-                    Column genCol = table.getColumns().get(colIdx);
+                    Column genCol = insertGenCols[i];
                     if (genCol.isGenerated()) {
                         throw new MemgresException("cannot insert a non-DEFAULT value into column \"" + genCol.getName() + "\"\n  Detail: Column \"" + genCol.getName() + "\" is a generated column.", "428C9");
                     }
                     // A column named with brackets is written through them: the row starts with
                     // nothing in that column, and the assignment builds the value around it.
-                    List<SubscriptExpr.Subscript> subscripts = stmt.columnSubscripts() == null
-                            || i >= stmt.columnSubscripts().size()
-                            ? null : stmt.columnSubscripts().get(i);
+                    List<SubscriptExpr.Subscript> subscripts = insertSubscripts[i];
                     if (subscripts != null) {
                         row[colIdx] = TypeCoercion.coerceForStorage(
                                 executor.subscriptAssign.assign(row[colIdx], genCol, subscripts,
                                         valueRow.get(i), valueCtx),
                                 table.getColumns().get(colIdx));
-                        filledCols.add(colIdx);
+                        filledCols.set(colIdx);
                         continue;
                     }
                     validationHelper.requireAssignable(valueRow.get(i),
                             table.getColumns().get(colIdx));
                     Object val = executor.evalExpr(valueRow.get(i), valueCtx);
                     row[colIdx] = validationHelper.storedValue(val, table.getColumns().get(colIdx));
-                    filledCols.add(colIdx);
+                    filledCols.set(colIdx);
                 }
             } else {
                 for (int i = 0; i < valueRow.size() && i < row.length; i++) {
                     if (valueRow.get(i) instanceof Literal && ((Literal) valueRow.get(i)).literalType() == Literal.LiteralType.DEFAULT) continue;
                     // Reject explicit writes to GENERATED ALWAYS AS ... STORED columns
-                    Column genCol = table.getColumns().get(i);
+                    Column genCol = insertGenCols[i];
                     if (genCol.isGenerated()) {
                         throw new MemgresException("cannot insert a non-DEFAULT value into column \"" + genCol.getName() + "\"\n  Detail: Column \"" + genCol.getName() + "\" is a generated column.", "428C9");
                     }
@@ -1204,27 +1246,27 @@ class DmlExecutor {
                             table.getColumns().get(i));
                     Object val = executor.evalExpr(valueRow.get(i), valueCtx);
                     row[i] = validationHelper.storedValue(val, table.getColumns().get(i));
-                    filledCols.add(i);
+                    filledCols.set(i);
                 }
             }
 
             // OVERRIDING USER VALUE: ignore explicit values for identity columns, use sequence default
             if (stmt.overridingUserValue()) {
-                for (int colIdx : new HashSet<>(filledCols)) {
-                    Column col = table.getColumns().get(colIdx);
-                    if (col.getDefaultValue() != null && (col.getDefaultValue().contains("__identity__:always")
-                            || col.getDefaultValue().contains("__identity__:bydefault"))) {
+                for (int colIdx = filledCols.nextSetBit(0); colIdx >= 0;
+                        colIdx = filledCols.nextSetBit(colIdx + 1)) {
+                    if (insertIdentityAlways[colIdx] || insertIdentityByDefault[colIdx]) {
                         row[colIdx] = null; // clear explicit value, will be filled by default path below
-                        filledCols.remove(colIdx);
+                        filledCols.clear(colIdx);
                     }
                 }
             }
 
             // Check for GENERATED ALWAYS AS IDENTITY columns and reject explicit values
             if (!stmt.overridingSystemValue()) {
-                for (int colIdx : filledCols) {
-                    Column col = table.getColumns().get(colIdx);
-                    if (col.getDefaultValue() != null && col.getDefaultValue().contains("__identity__:always")) {
+                for (int colIdx = filledCols.nextSetBit(0); colIdx >= 0;
+                        colIdx = filledCols.nextSetBit(colIdx + 1)) {
+                    if (insertIdentityAlways[colIdx]) {
+                        Column col = insertTableCols.get(colIdx);
                         // PostgreSQL says what closed the column and what would open it, the same
                         // way it does for a generated column just above.
                         throw new MemgresException("cannot insert a non-DEFAULT value into column \""
@@ -1236,13 +1278,14 @@ class DmlExecutor {
             } // end overridingSystemValue check
 
             // Validate enum values and wrap as PgEnum for correct ordering
-            for (int colIdx : filledCols) {
+            for (int colIdx = filledCols.nextSetBit(0); colIdx >= 0;
+                    colIdx = filledCols.nextSetBit(colIdx + 1)) {
                 row[colIdx] = wrapEnumValue(table.getColumns().get(colIdx), row[colIdx]);
             }
 
             // Fill serial columns and defaults AFTER explicit values validated
             for (int i = 0; i < table.getColumns().size(); i++) {
-                if (filledCols.contains(i)) continue;
+                if (filledCols.get(i)) continue;
                 Column col = table.getColumns().get(i);
                 // A default the view carries stands in for the base relation's, because that is
                 // the default the statement's own relation declares.
@@ -6751,7 +6794,7 @@ class DmlExecutor {
             checkExprForUdf(parsed);
         } catch (MemgresException e) {
             throw e;
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { LOG.debug("UDF check skipped: expression not fully parsed", ignored); }
     }
 
     private void checkExprForUdf(com.memgres.engine.parser.ast.Expression expr) {

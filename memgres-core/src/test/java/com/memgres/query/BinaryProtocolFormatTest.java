@@ -20,7 +20,7 @@ class BinaryProtocolFormatTest {
 
     Connection newConn() throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     @Test void param_inside_string_not_counted() throws Exception {
@@ -37,7 +37,7 @@ class BinaryProtocolFormatTest {
         // SELECT $1 || ' costs $2' — only $1 is a real param
         // Use simple query mode to avoid JDBC driver's own param detection
         try (Connection c = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "");
              Statement s = c.createStatement()) {
             ResultSet rs = s.executeQuery("SELECT 'price is $2' AS result");
             assertTrue(rs.next());

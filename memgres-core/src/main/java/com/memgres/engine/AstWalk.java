@@ -150,7 +150,13 @@ final class AstWalk {
      * a subscript reference and a custom operator hold operands like every other node -- and it
      * made the answers depend on how a node happened to be written.
      */
-    private static Field[] childFields(Class<?> nodeClass) {
+    /**
+     * Package-visible so other walkers in the engine can reuse the per-type cache instead of
+     * calling {@link Class#getDeclaredFields()} once per node. See the method body for why the
+     * cache exists; reusing it keeps reflection cost proportional to the number of node types
+     * rather than the number of nodes.
+     */
+    static Field[] childFields(Class<?> nodeClass) {
         Field[] cached = CHILD_FIELDS.get(nodeClass);
         if (cached != null) return cached;
         Field[] fields;

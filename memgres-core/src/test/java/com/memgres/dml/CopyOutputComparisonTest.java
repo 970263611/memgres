@@ -73,7 +73,7 @@ class CopyOutputComparisonTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        mgConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        mgConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         mgConn.setAutoCommit(true);
         mgCm = new CopyManager(mgConn.unwrap(BaseConnection.class));
 

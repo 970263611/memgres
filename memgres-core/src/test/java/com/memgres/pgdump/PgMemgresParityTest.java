@@ -20,41 +20,48 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * 同一份 pgdump SQL 在内嵌 Memgres 与真实 PostgreSQL(pg18) 上的差异对比。
+ * Parity comparison: the same pgdump SQL executed on both an embedded Memgres instance
+ * and a real PostgreSQL (pg18), with every result diffed.
  *
- * <p>两边各自执行 01_setup_reference.sql 建库，再分别采集 02_fingerprint.sql 的
- * 39 组结构/数据指纹与 03_behavior_check.sql 的 19 项行为断言，逐组 assertEquals。
- * 差异即对比失败并显示到具体分组，用来定位 Memgres 与 pg18 的不一致点。</p>
+ * <p>Each side first runs 01_setup_reference.sql to build an identical reference
+ * database, then the test collects the 39 structure/data fingerprint groups from
+ * 02_fingerprint.sql and the 19 behavioral assertions from 03_behavior_check.sql on
+ * both engines and compares them group by group with assertEquals. Any difference
+ * fails the comparison and is reported down to the specific group, which is exactly
+ * what pinpoints where Memgres and pg18 disagree.</p>
  *
- * <p>pg18 连接由系统属性指定，默认 {@code jdbc:postgresql://127.0.0.1:5433/postgres}
- * / postgres / 123456；连不上则跳过本类，不影响无 pg18 环境构建。</p>
+ * <p>The pg18 connection is supplied via system properties, defaulting to
+ * {@code jdbc:postgresql://127.0.0.1:5432/postgres} / postgres / 123456. If pg18
+ * cannot be reached the whole class is skipped, so builds without a pg18 environment
+ * are never blocked.</p>
  */
 class PgMemgresParityTest {
 
-    static final String PG_URL = System.getProperty("parity.pg.url", "jdbc:postgresql://127.0.0.1:5433/postgres");
+    static final String PG_URL = System.getProperty("parity.pg.url", "jdbc:postgresql://127.0.0.1:5432/postgres");
     static final String PG_USER = System.getProperty("parity.pg.user", "postgres");
     static final String PG_PASS = System.getProperty("parity.pg.password", "123456");
     static final String PARITY_DB = "pg_replay_parity";
 
     static Memgres memgres;
     static Connection memConn;
-    static Connection adminConn;   // 连 postgres 库，用于管理 parity 库
-    static Connection pgConn;      // 连 parity 库
+    static Connection adminConn;   // connects to the postgres database, used to manage the parity database
+    static Connection pgConn;      // connects to the parity database itself
     static Path sqlDir;
 
     @BeforeAll
     static void start() throws Exception {
         sqlDir = PgDumpSqlReplayTest.locateSqlDir();
 
-        // 连 pg18：连不上跳过整个类（不阻断无 pg18 环境）
+        // Connect to pg18: if unreachable, skip the entire class (must not block builds
+        // on machines without a pg18 environment)
         try {
             adminConn = DriverManager.getConnection(PG_URL, PG_USER, PG_PASS);
         } catch (SQLException e) {
-            assumeTrue(false, "pg18 不可用，跳过 Memgres/pg18 差异对比: " + e.getMessage());
+            assumeTrue(false, "pg18 is unavailable; skipping the Memgres/pg18 parity check: " + e.getMessage());
             return;
         }
 
-        // 重建专用库，避免污染 postgres 默认库
+        // Recreate a dedicated parity database so the default postgres database stays untouched
         exec(adminConn, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 + "WHERE datname = '" + PARITY_DB + "' AND pid <> pg_backend_pid()");
         exec(adminConn, "DROP DATABASE IF EXISTS " + PARITY_DB);
@@ -64,12 +71,12 @@ class PgMemgresParityTest {
         pgConn = DriverManager.getConnection(parityUrl, PG_USER, PG_PASS);
         pgConn.setAutoCommit(true);
 
-        // 内嵌 Memgres 实例
+        // Start the embedded Memgres instance
         memgres = Memgres.builder().port(0).build().start();
-        memConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        memConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         memConn.setAutoCommit(true);
 
-        // 两边各自建同一份参考 schema + 数据
+        // Both sides build the same reference schema + data independently
         runSetup(memConn);
         runSetup(pgConn);
     }
@@ -104,7 +111,7 @@ class PgMemgresParityTest {
         }
     }
 
-    /** 采集指纹脚本的每组结果，key 为 \echo 标签。 */
+    /** Collects each fingerprint group from the fingerprint script, keyed by its \echo label. */
     static Map<String, List<String>> fingerprint(Connection c) throws Exception {
         Map<String, List<String>> snap = new LinkedHashMap<>();
         for (SqlReplay.Chunk chunk : SqlReplay.parse(SqlReplay.read(sqlDir.resolve("02_fingerprint.sql")))) {
@@ -120,8 +127,10 @@ class PgMemgresParityTest {
     }
 
     /**
-     * 采集行为脚本结果，key 为 check_name，value 为 "check_name|status"。
-     * 忽略 detail 列（含 nextval 数值等非确定内容），只比对行为状态。
+     * Collects the behavior-script results, keyed by check_name with value
+     * "check_name|status". The detail column is deliberately ignored — it contains
+     * non-deterministic content such as nextval values — so that only behavioral
+     * status is compared.
      */
     static Map<String, String> behavior(Connection c) throws Exception {
         Map<String, String> snap = new LinkedHashMap<>();
@@ -144,9 +153,13 @@ class PgMemgresParityTest {
     }
 
     /**
-     * 规范化索引谓词的纯展示差异：Memgres 给简单二元比较加外层括号、保留 public schema 限定，
-     * pg18 则不加括号并在 search_path 含 public 时省略限定。两者语法与语义均等价。
-     * 真正影响可解析性的差异（如 ::"public.type" 把整体当类型名）不会被此函数消除。
+     * Normalizes purely cosmetic differences in index predicates: Memgres wraps simple
+     * binary comparisons in outer parentheses and keeps the "public" schema qualifier,
+     * while pg18 omits the parentheses and drops the qualifier when public is on the
+     * search_path. Both forms are syntactically and semantically equivalent, so masking
+     * them keeps the comparison focused on real differences. Differences that genuinely
+     * affect parseability (e.g. ::"public.type" treating the whole thing as a type name)
+     * are never eliminated by this function.
      */
     static String normalizeIndexDef(String s) {
         return s.replace("WHERE (status <> 'cancelled'::public.order_status)",
@@ -154,25 +167,25 @@ class PgMemgresParityTest {
     }
 
     @Test
-    @DisplayName("Memgres 与 pg18 的 39 组结构/数据指纹一致")
+    @DisplayName("Memgres and pg18 agree on all 39 structure/data fingerprints")
     void fingerprintParity() throws Exception {
         Map<String, List<String>> mem = fingerprint(memConn);
         Map<String, List<String>> pg = fingerprint(pgConn);
-        assertEquals(mem.keySet(), pg.keySet(), "指纹分组集合不一致");
-        assertAll("逐组对比 Memgres vs pg18 指纹",
+        assertEquals(mem.keySet(), pg.keySet(), "The fingerprint group sets differ");
+        assertAll("Compare each Memgres vs pg18 fingerprint group",
                 mem.keySet().stream().map(k -> () -> assertEquals(
                         mem.get(k).stream().map(PgMemgresParityTest::normalizeIndexDef).toList(),
                         pg.get(k).stream().map(PgMemgresParityTest::normalizeIndexDef).toList(),
-                        "指纹组 " + k)));
+                        "Fingerprint group " + k)));
     }
 
     @Test
-    @DisplayName("Memgres 与 pg18 的 19 项行为断言一致")
+    @DisplayName("Memgres and pg18 agree on all 19 behavior checks")
     void behaviorParity() throws Exception {
         Map<String, String> mem = behavior(memConn);
         Map<String, String> pg = behavior(pgConn);
-        assertEquals(mem.keySet(), pg.keySet(), "行为检查项集合不一致");
-        assertAll("逐项对比 Memgres vs pg18 行为",
-                mem.keySet().stream().map(k -> () -> assertEquals(mem.get(k), pg.get(k), "行为项 " + k)));
+        assertEquals(mem.keySet(), pg.keySet(), "The behavior check key sets differ");
+        assertAll("Compare each Memgres vs pg18 behavior check",
+                mem.keySet().stream().map(k -> () -> assertEquals(mem.get(k), pg.get(k), "Behavior item " + k)));
     }
 }

@@ -23,7 +23,7 @@ class TableRowConcurrencyTest {
     @BeforeAll
     static void setup() throws Exception {
         memgres = Memgres.builder().port(0).maxConnections(50).build().start();
-        url = "jdbc:postgresql://localhost:" + memgres.getPort() + "/test";
+        url = "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test";
     }
 
     @AfterAll

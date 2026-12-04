@@ -24,7 +24,7 @@ class WhatAMembershipHandsDownTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE ROLE zwh_holder");
         exec("CREATE ROLE zwh_member LOGIN");
         exec("CREATE TABLE zwh_t (i int)");

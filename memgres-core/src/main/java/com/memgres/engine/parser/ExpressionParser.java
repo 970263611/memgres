@@ -1894,12 +1894,90 @@ public class ExpressionParser {
         // Everything else (could be user-defined) is accepted at parse time
     }
 
+    /**
+     * The depth of parenthesis nesting currently being parsed within this statement.
+     *
+     * <p>Why a counter: PostgreSQL bounds recursion through {@code max_stack_depth} and reports
+     * {@code 54001 stack depth limit exceeded} once nesting outgrows it -- observed at roughly
+     * 2000 nested subqueries with the default 2MB stack. This engine's parse and plan phases are
+     * recursive with a superlinear (roughly cubic) cost in nesting depth, so with no cap a client
+     * can burn tens of seconds of CPU with one {@code SELECT ((((...1...))))} of a few thousand
+     * levels. Counting parens in the parser bounds every path that recurses through
+     * {@code parsePrimary()} -- grouped expressions, scalar/derived subqueries and row
+     * constructors alike -- at the point where PostgreSQL would give up for the same reason.
+     *
+     * <p>Why 2000: matching the depth where real PostgreSQL with default settings stops, so
+     * statements acceptable in PostgreSQL stay acceptable here and deeper ones get the same
+     * SQLSTATE. The counter is per statement: {@code Parser extends ExpressionParser}, one
+     * instance parses one statement, and every nested SELECT inside it is parsed by that same
+     * instance (see {@link #parseSubqueryWithSetOps()}), so no cross-instance bookkeeping is
+     * needed.
+     */
+    private static final int MAX_PAREN_NESTING = 2000;
+
+    /** Live parenthesis nesting depth for the statement being parsed. */
+    private int parenNesting = 0;
+
+    /**
+     * Guard called after each {@code (} is consumed in {@code parsePrimary()}: refuse nesting
+     * past {@link #MAX_PAREN_NESTING} with PostgreSQL's stack-depth error. The counter is reset
+     * before throwing so a pooled parser instance cannot be left poisoned at a high depth.
+     */
+    private void enterParenNesting() {
+        if (++parenNesting > MAX_PAREN_NESTING) {
+            parenNesting = 0;
+            throw new com.memgres.engine.MemgresException(
+                    "stack depth limit exceeded", "54001");
+        }
+    }
+
     protected Expression parsePrimary() {
         Token t = peek();
 
         // Parenthesized expression, subquery, or row constructor
         if (check(TokenType.LEFT_PAREN)) {
             advance();
+            enterParenNesting();
+            try {
+            return parseParenthesizedPrimary();
+            } finally {
+                parenNesting--;
+            }
+        }
+
+        // Numeric literals
+        if (check(TokenType.INTEGER_LITERAL)) {
+            return Literal.ofInt(advance().value());
+        }
+        if (check(TokenType.FLOAT_LITERAL)) {
+            return Literal.ofFloat(advance().value());
+        }
+        if (check(TokenType.STRING_LITERAL)) {
+            return Literal.ofString(advance().value());
+        }
+        // The national character type is bpchar, and a literal of it is written as a cast to one,
+        // which is also how PostgreSQL labels the column it comes back in.
+        if (check(TokenType.NATIONAL_STRING_LITERAL)) {
+            return new CastExpr(Literal.ofString(advance().value()), "bpchar");
+        }
+        if (check(TokenType.DOLLAR_STRING_LITERAL)) {
+            return Literal.ofString(advance().value());
+        }
+        // Bit string literals: B'1010' or X'1F', stored as string of 0s and 1s
+        if (check(TokenType.BIT_STRING_LITERAL)) {
+            return Literal.ofBitString(advance().value());
+        }
+        // fall through to the shared remainder of primary parsing
+        return parsePrimaryRest(t);
+    }
+
+    /**
+     * The body of the parenthesized branch of primary parsing, extracted so the nesting guard in
+     * {@code parsePrimary()} can wrap it in try/finally without holding the old depth across the
+     * whole recursive descent below it.
+     */
+    private Expression parseParenthesizedPrimary() {
+        {
             // Check if it's a subquery (may include UNION/INTERSECT/EXCEPT)
             if (checkKeyword("SELECT") || checkKeyword("WITH") || checkKeyword("VALUES")) {
                 Statement subquery = parseSubqueryWithSetOps();
@@ -1956,32 +2034,10 @@ public class ExpressionParser {
             }
             return expr;
         }
+    }
 
-        // Numeric literals
-        if (check(TokenType.INTEGER_LITERAL)) {
-            return Literal.ofInt(advance().value());
-        }
-        if (check(TokenType.FLOAT_LITERAL)) {
-            return Literal.ofFloat(advance().value());
-        }
-
-        // String literals
-        if (check(TokenType.STRING_LITERAL)) {
-            return Literal.ofString(advance().value());
-        }
-        // The national character type is bpchar, and a literal of it is written as a cast to one,
-        // which is also how PostgreSQL labels the column it comes back in.
-        if (check(TokenType.NATIONAL_STRING_LITERAL)) {
-            return new CastExpr(Literal.ofString(advance().value()), "bpchar");
-        }
-        if (check(TokenType.DOLLAR_STRING_LITERAL)) {
-            return Literal.ofString(advance().value());
-        }
-        // Bit string literals: B'1010' or X'1F', stored as string of 0s and 1s
-        if (check(TokenType.BIT_STRING_LITERAL)) {
-            return Literal.ofBitString(advance().value());
-        }
-
+    /** The literal kinds after bit strings through parameter references, kept verbatim. */
+    protected Expression parsePrimaryRest(Token t) {
         // Parameter reference
         if (check(TokenType.PARAM)) {
             Token paramToken = peek();

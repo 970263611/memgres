@@ -21,7 +21,7 @@ class ClientFullIntrospectionTest {
         memgres = Memgres.builder().port(0).build().start();
         // Setup with simple protocol first
         try (Connection setupConn = DriverManager.getConnection(
-                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+                memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             setupConn.setAutoCommit(true);
             try (Statement s = setupConn.createStatement()) {
                 s.execute("CREATE TABLE users (user_id serial PRIMARY KEY, username text)");
@@ -29,7 +29,7 @@ class ClientFullIntrospectionTest {
             }
         }
         // Extended protocol connection (extended protocol)
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT oid FROM pg_namespace WHERE nspname = 'public'")) {

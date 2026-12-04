@@ -35,7 +35,7 @@ class ThreeValuedComparisonTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE tv_a (x int)");
             st.execute("INSERT INTO tv_a VALUES (1), (2), (NULL)");

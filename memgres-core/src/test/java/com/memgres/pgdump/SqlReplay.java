@@ -13,23 +13,31 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * psql SQL 脚本回放器。
+ * A replay utility for psql-generated SQL scripts.
  *
- * <p>把 scripts/pgdump-sql 下的 .sql 脚本解析成 JDBC 可逐条执行的语句，
- * 供 JUnit 测试在内嵌 Memgres 实例上回放。同一份 SQL 仍可被 run_roundtrip.sh
- * 用 psql 做跨库 diff，测试与脚本共用同一数据源，避免断言与脚本漂移。</p>
+ * <p>This class parses the .sql scripts under scripts/pgdump-sql into individual
+ * JDBC-executable statements so that JUnit tests can replay them against an embedded
+ * Memgres instance. The very same scripts are also diffed cross-database by
+ * run_roundtrip.sh using psql; tests and shell scripts therefore share one single
+ * source of truth for the SQL, which prevents the assertions from drifting away from
+ * the scripts they are supposed to verify.</p>
  *
- * <p>处理的 psql 专有语法：</p>
+ * <p>psql-specific syntax handled here:</p>
  * <ol>
- *   <li>{@code \set} / {@code \echo} 等反斜杠元命令 —— 跳过，{@code \echo} 文本作为分组标签；</li>
- *   <li>{@code BEGIN} / {@code COMMIT} 事务控制 —— 跳过（JDBC 逐条执行，失败即断言失败）；</li>
- *   <li>{@code $$...$$} 美元引用与单引号内的分号 —— 切分语句时正确识别，不误切函数体。</li>
+ *   <li>backslash meta-commands such as {@code \set} / {@code \echo} — skipped, with
+ *       the {@code \echo} text kept as a chunk label for grouping;</li>
+ *   <li>{@code BEGIN} / {@code COMMIT} transaction-control statements — skipped,
+ *       because JDBC executes statement-by-statement and any failure immediately
+ *       surfaces as an assertion failure anyway;</li>
+ *   <li>{@code $$...$$} dollar quoting and semicolons inside single quotes — both are
+ *       recognized while splitting statements, so a function body is never cut in half
+ *       by an embedded semicolon.</li>
  * </ol>
  */
 final class SqlReplay {
     private SqlReplay() {}
 
-    /** 一个 {@code \echo} 分组：标签 + 该组内的 SQL 语句。 */
+    /** One {@code \echo} group: its label plus the SQL statements belonging to it. */
     static final class Chunk {
         final String label;
         final List<String> statements = new ArrayList<>();
@@ -39,18 +47,21 @@ final class SqlReplay {
         }
     }
 
-    /** 读取整份 SQL 脚本文本（UTF-8）。 */
+    /** Reads the whole SQL script text as a single UTF-8 string. */
     static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
     /**
-     * 解析脚本：跳过 psql 元命令，按 {@code \echo} 分组，按完整 SQL 语句切分。
-     * 语句完整性由 {@link #isComplete(String)} 判定，正确处理 $$ 与单引号。
+     * Parses a script: skips psql meta-commands, groups statements by {@code \echo}
+     * labels, and splits the text into complete SQL statements. Statement completeness
+     * is decided by {@link #isComplete(String)}, which correctly handles $$ dollar
+     * quoting and single-quoted strings.
      */
     static List<Chunk> parse(String sql) {
         List<Chunk> chunks = new ArrayList<>();
-        // \echo 之前的语句统一归入单一 preamble 组，保持脚本原有顺序
+        // Statements appearing before the first \echo all go into a single "(preamble)"
+        // group so the script's original order is preserved
         Chunk preamble = new Chunk("(preamble)");
         chunks.add(preamble);
         Chunk current = null;
@@ -69,7 +80,8 @@ final class SqlReplay {
                 chunks.add(current);
                 continue;
             }
-            // \set 等其它反斜杠元命令、空行、语句开始前的文件头注释直接跳过
+            // Other backslash meta-commands (\set etc.), blank lines, and file-header
+            // comments preceding the first statement are skipped entirely
             if (t.startsWith("\\") || t.isEmpty()
                     || (buf.length() == 0 && t.startsWith("--"))) {
                 continue;
@@ -86,7 +98,7 @@ final class SqlReplay {
         return chunks;
     }
 
-    /** 把一条完整语句归入当前分组，过滤事务控制语句。 */
+    /** Files one completed statement into the current chunk, filtering out transaction control. */
     private static void addStatement(Chunk preamble, Chunk current, StringBuilder buf) {
         String stmt = buf.toString().strip();
         if (stmt.isEmpty()) {
@@ -101,8 +113,10 @@ final class SqlReplay {
     }
 
     /**
-     * 判断缓冲里是否已是一条完整 SQL 语句：以分号结尾，且分号不在单引号或 $$ 美元引用内。
-     * 逻辑与原 PgDumpFromMemgresTest.isStatementComplete 一致。
+     * Decides whether the buffer already holds a complete SQL statement: it must end with
+     * a semicolon, and that semicolon must not sit inside a single-quoted string or a
+     * $$ dollar quote. The logic mirrors the original
+     * PgDumpFromMemgresTest.isStatementComplete.
      */
     static boolean isComplete(String sql) {
         String s = sql.strip();
@@ -115,7 +129,7 @@ final class SqlReplay {
             if (inSingleQuote) {
                 if (c == '\'') {
                     if (i + 1 < s.length() && s.charAt(i + 1) == '\'') {
-                        i++; // SQL 转义的 ''
+                        i++; // SQL-escaped '' pair — the quote is still open, so skip both
                     } else {
                         inSingleQuote = false;
                     }
@@ -136,7 +150,7 @@ final class SqlReplay {
                     String tag = s.substring(i, j + 1);
                     int end = s.indexOf(tag, j + 1);
                     if (end < 0) {
-                        return false; // 美元引用未闭合，语句还没结束
+                        return false; // dollar quote never closed — the statement is not finished yet
                     }
                     i = end + tag.length() - 1;
                 }
@@ -145,7 +159,7 @@ final class SqlReplay {
         return !inSingleQuote;
     }
 
-    /** 执行一条语句。 */
+    /** Executes a single statement, letting any SQLException propagate to the caller. */
     static void execute(Connection c, String sql) throws SQLException {
         try (Statement s = c.createStatement()) {
             s.execute(sql);
@@ -153,18 +167,20 @@ final class SqlReplay {
     }
 
     /**
-     * 宽松执行 SET：TimeZone / LC_NUMERIC 等只是为稳定输出的环境设置，
-     * Memgres 未实现时不作为测试失败（被测功能是 SQL 语义，不是 GUC 兼容）。
+     * Leniently executes a SET statement: TimeZone / LC_NUMERIC and similar GUCs only
+     * exist to make output deterministic. When Memgres has not implemented a particular
+     * one, the failure is not treated as a test failure — the feature under test is SQL
+     * semantics, not GUC compatibility.
      */
     static void executeLenient(Connection c, String sql) {
         try (Statement s = c.createStatement()) {
             s.execute(sql);
         } catch (SQLException ignored) {
-            // 环境设置类语句，忽略
+            // Purely environmental statement — failure is intentionally ignored
         }
     }
 
-    /** 执行查询，每行各列以 | 拼接为字符串返回。 */
+    /** Runs a query and renders each row as its columns joined by '|', preserving row order. */
     static List<String> query(Connection c, String sql) throws SQLException {
         List<String> rows = new ArrayList<>();
         try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {

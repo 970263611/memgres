@@ -34,7 +34,7 @@ class DateTimeFunctionsCompatTest {
         return DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
                 memgres.getUser(),
-                memgres.getPassword()
+                ""
         );
     }
 

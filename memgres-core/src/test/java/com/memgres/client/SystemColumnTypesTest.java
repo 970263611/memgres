@@ -36,7 +36,7 @@ class SystemColumnTypesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE tidt_a (id int, v text)");
             st.execute("INSERT INTO tidt_a VALUES (1, 'one'), (2, 'two'), (3, 'three')");

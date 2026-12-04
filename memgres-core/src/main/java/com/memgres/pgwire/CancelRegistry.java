@@ -30,7 +30,9 @@ public class CancelRegistry {
             if (this == o) return true;
             if (o == null || getClass() != o.getClass()) return false;
             Key that = (Key) o;
-            return pid == that.pid && java.util.Arrays.equals(secret, that.secret);
+            // Constant-time comparison: a cancel key is a secret, and a byte-by-byte
+            // early exit would let an attacker learn its prefix one byte at a time.
+            return pid == that.pid && java.security.MessageDigest.isEqual(secret, that.secret);
         }
 
         @Override

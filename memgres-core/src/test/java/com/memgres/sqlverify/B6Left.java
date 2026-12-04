@@ -69,9 +69,9 @@ public class B6Left {
         Memgres m = Memgres.builder().port(0).build();
         m.start();
         Connection mg = DriverManager.getConnection(m.getJdbcUrl() + "?preferQueryMode=simple",
-                m.getUser(), m.getPassword());
+                m.getUser(), "");
         Connection pg = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:5432/memgrestest", "memgres", "memgres");
+                "jdbc:postgresql://127.0.0.1:5432/memgrestest", "memgres", "memgres");
         for (Connection c : new Connection[]{pg, mg}) for (String s : SETUP) one(c, s);
         int diffs = 0;
         for (String[] c : CASES) {

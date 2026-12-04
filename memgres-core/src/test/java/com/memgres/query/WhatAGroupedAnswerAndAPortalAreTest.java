@@ -33,7 +33,7 @@ class WhatAGroupedAnswerAndAPortalAreTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         simple = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
     }
 
     @AfterAll
@@ -120,7 +120,7 @@ class WhatAGroupedAnswerAndAPortalAreTest {
     @Test
     void whatTheUnnamedPortalIsCalled() throws Exception {
         try (Connection extended = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
              PreparedStatement ps = extended.prepareStatement("SELECT name FROM pg_cursors");
              ResultSet rs = ps.executeQuery()) {
             assertTrue(rs.next(), "the portal this query runs in is listed");

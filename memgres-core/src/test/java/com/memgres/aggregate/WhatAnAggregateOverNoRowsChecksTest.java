@@ -25,7 +25,7 @@ class WhatAnAggregateOverNoRowsChecksTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE FUNCTION zwa_cat(text,text) RETURNS text LANGUAGE sql IMMUTABLE"
                 + " AS $$ SELECT COALESCE($1,'') || COALESCE($2,'') $$");
         exec("CREATE AGGREGATE zwa_agg (text) (SFUNC = zwa_cat, STYPE = text, INITCOND = '')");

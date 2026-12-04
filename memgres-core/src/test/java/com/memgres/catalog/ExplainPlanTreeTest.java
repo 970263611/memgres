@@ -30,7 +30,7 @@ class ExplainPlanTreeTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         exec("CREATE TABLE zz_ept (id int, v int, t text)");
         exec("INSERT INTO zz_ept VALUES (1,1,'a'),(2,2,'b'),(3,3,'c')");
     }

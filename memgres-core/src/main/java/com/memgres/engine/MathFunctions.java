@@ -2,6 +2,7 @@ package com.memgres.engine;
 
 import com.memgres.engine.parser.ast.*;
 import java.math.BigDecimal;
+import java.util.Random;
 
 /**
  * Math function evaluation, extracted from FunctionEvaluator to reduce class size.
@@ -20,6 +21,37 @@ class MathFunctions {
 
     MathFunctions(AstExecutor executor) {
         this.executor = executor;
+    }
+
+    /**
+     * The generator every random draw in this session uses. Falls back to a private
+     * generator when there is no session (e.g. a bare AST executor in a unit test), so
+     * random() never depends on a live connection to work.
+     */
+    private final Random detachedRandom = new Random();
+
+    private Random sessionRandom() {
+        return executor.session != null ? executor.session.random() : detachedRandom;
+    }
+
+    /**
+     * Uniform draw from the half-open range [origin, bound) using rejection sampling.
+     *
+     * <p>{@code bound - origin} overflows when the range spans more than a positive
+     * {@code long}, and {@code origin + rnd % (bound - origin)} both overflows and biases the
+     * low values. Working in the unsigned domain with {@link Long#remainderUnsigned} and
+     * rejecting the short tail keeps the distribution uniform over the whole range.
+     */
+    private static long randomLongInRange(Random rng, long origin, long bound) {
+        long span = bound - origin;                 // unsigned width of the range
+        long mask = span - 1;
+        mask |= mask >> 1; mask |= mask >> 2; mask |= mask >> 4;
+        mask |= mask >> 8; mask |= mask >> 16; mask |= mask >> 32;
+        long r;
+        do {
+            r = rng.nextLong() & mask;
+        } while (Long.compareUnsigned(r, span) >= 0);
+        return origin + r;                          // wraps correctly in two's complement
     }
 
     /** True when the argument is a {@code numeric}; everything else resolves to float8. */
@@ -88,31 +120,63 @@ class MathFunctions {
                 return Double.valueOf(Math.rint(executor.toDouble(arg)));
             }
             case "random": {
+                // All draws come from the session generator so setseed() can make a sequence
+                // reproducible and two sessions never share the same stream.
+                java.util.Random rng = sessionRandom();
                 if (fn.args().size() == 2) {
-                    // random(min, max) → random integer in [min, max] inclusive
-                    long min = executor.toLong(executor.evalExpr(fn.args().get(0), ctx));
-                    long max = executor.toLong(executor.evalExpr(fn.args().get(1), ctx));
+                    Object loVal = executor.evalExpr(fn.args().get(0), ctx);
+                    Object hiVal = executor.evalExpr(fn.args().get(1), ctx);
+                    if (loVal == null || hiVal == null) return null;
+                    // PostgreSQL's two-argument random() returns a value from the same type
+                    // family as its bounds: integers draw an integer in [min, max), while
+                    // floating bounds draw a double in [min, max).
+                    boolean floating = loVal instanceof Double || loVal instanceof Float
+                            || loVal instanceof BigDecimal || hiVal instanceof Double
+                            || hiVal instanceof Float || hiVal instanceof BigDecimal;
+                    if (floating) {
+                        double min = executor.toDouble(loVal);
+                        double max = executor.toDouble(hiVal);
+                        if (min > max) throw new com.memgres.engine.MemgresException(
+                                "lower bound must be less than or equal to upper bound", "22023");
+                        double span = max - min;
+                        // PG's random(min,max) includes both ends. nextDouble() cannot reach
+                        // 1.0, so scale into [0,span] and clamp, which still reaches max.
+                        if (span == 0 || Double.isInfinite(span)) return min;
+                        double draw = rng.nextDouble() * Math.nextUp(span);
+                        return Math.min(min + draw, max);
+                    }
+                    long min = executor.toLong(loVal);
+                    long max = executor.toLong(hiVal);
                     if (min > max) throw new com.memgres.engine.MemgresException(
                             "lower bound must be less than or equal to upper bound", "22023");
-                    return min + (long) (Math.random() * (max - min + 1));
+                    // PG's two-argument random() is inclusive at both ends, so draw from
+                    // [min, max+1). The unsigned rejection sampler avoids overflow when the
+                    // range spans more than a positive long; at Long.MAX_VALUE the +1 wraps
+                    // to MIN_VALUE, so use the widest unsigned range instead.
+                    if (min == max) return min;
+                    long bound = max == Long.MAX_VALUE ? Long.MIN_VALUE : max + 1;
+                    return randomLongInRange(rng, min, bound);
                 }
-                return Math.random();
+                return rng.nextDouble();
             }
             case "random_normal": {
-                // random_normal(mean, stddev) → returns random normal distributed value
+                // One Gaussian generator per session: its Box-Muller spare value persists
+                // across calls, and setseed() can reproduce the whole sequence.
                 double mean = 0.0;
                 double stddev = 1.0;
                 if (fn.args().size() >= 1) {
-                    mean = executor.toDouble(executor.evalExpr(fn.args().get(0), ctx));
+                    Object v = executor.evalExpr(fn.args().get(0), ctx);
+                    if (v == null) return null;
+                    mean = executor.toDouble(v);
                 }
                 if (fn.args().size() >= 2) {
-                    stddev = executor.toDouble(executor.evalExpr(fn.args().get(1), ctx));
+                    Object v = executor.evalExpr(fn.args().get(1), ctx);
+                    if (v == null) return null;
+                    stddev = executor.toDouble(v);
                 }
-                return mean + stddev * new java.util.Random().nextGaussian();
+                return mean + stddev * sessionRandom().nextGaussian();
             }
             case "setseed": {
-                // The seed is not kept, but it is a double precision, and something that cannot
-                // be read as one is not a seed that was ignored — it is not a seed.
                 Object seed = executor.evalExpr(fn.args().get(0), ctx);
                 if (seed != null) {
                     double value = executor.exprEvaluator.toDouble(seed);
@@ -121,6 +185,9 @@ class MathFunctions {
                         throw new com.memgres.engine.MemgresException("setseed parameter "
                                 + String.valueOf(seed) + " is out of allowed range [-1,1]", "22023");
                     }
+                    // Plant the seed in the session generator, so the next random() in this
+                    // session starts the same sequence PostgreSQL would produce.
+                    if (executor.session != null) executor.session.setSeed(value);
                 }
                 return "";
             }
@@ -323,12 +390,27 @@ class MathFunctions {
             case "tanh":
                 return mathUnary(fn, ctx, Math::tanh);
             case "asinh":
-                return mathUnary(fn, ctx, x -> Math.log(x + Math.sqrt(x * x + 1)));
+                // The textbook log(x + sqrt(x*x + 1)) overflows x*x to infinity above
+                // ~1e154. Factor x out of the square root for |x| > 1:
+                //   asinh(x) = sign(x) * (log(|x|) + log(1 + sqrt(1 + 1/x^2)))
+                // whose largest intermediate is ~2 no matter how big x is.
+                return mathUnary(fn, ctx, x -> {
+                    if (Double.isNaN(x) || Double.isInfinite(x) || x == 0.0) return x;
+                    double ax = Math.abs(x);
+                    double r = ax > 1.0
+                            ? Math.log(ax) + Math.log(1.0 + Math.sqrt(1.0 + 1.0 / (ax * ax)))
+                            : Math.log(ax + Math.sqrt(ax * ax + 1.0));
+                    return x < 0 ? -r : r;
+                });
             case "acosh":
                 return mathUnary(fn, ctx, x -> {
                     // acosh is defined on [1, inf); PG raises below it rather than answering NaN.
                     if (!Double.isNaN(x) && x < 1.0) throw NumericLimits.inputOutOfRange();
-                    return Math.log(x + Math.sqrt(x * x - 1));
+                    if (Double.isInfinite(x)) return x;
+                    // log(x + sqrt(x*x - 1)) overflows at x ~1e154; log(2x) is the
+                    // leading term there and agrees with PG to full double precision.
+                    return x > 1e150 ? Math.log(2.0 * x)
+                            : Math.log(x + Math.sqrt(x * x - 1.0));
                 });
             case "atanh":
                 return mathUnary(fn, ctx, x -> {

@@ -278,13 +278,14 @@ class WireMessageFramingTest {
     @Test
     void theStartupPacketIsReadToItsOwnEnd() throws Exception {
         // Scanning to the end of the connection buffer read whatever was pipelined behind it.
+        // The packet ends at its own terminator, so the query behind it is read as a query and
+        // answered, instead of being consumed as leftover startup parameters.
         try (RawWireClient client = new RawWireClient(memgres.getPort())) {
             client.write(concat(startupPacket(196608, defaultParams("memgres", "memgres")),
                     query("SELECT 1")));
-            Msg error = client.readErrorResponse();
-            assertNotNull(error);
-            assertEquals("08P01", error.sqlState());
-            assertEquals("expected password response, got message type 81", error.message());
+            client.finishStartup("");
+            assertEquals("T D C[SELECT 1] Z[I] <waiting>",
+                    String.join(" ", client.readUntilQuiet()));
         }
     }
 
@@ -423,17 +424,20 @@ class WireMessageFramingTest {
         }
     }
 
-    /** Nothing sent before the password is answered; PG names the type it got instead. */
+    /** The session opens at once: greetings first, no credential exchange in between. */
     @Test
-    void nothingRunsBeforeThePasswordArrives() throws Exception {
+    void theSessionOpensWithoutACredentialExchange() throws Exception {
         try (RawWireClient client = new RawWireClient(memgres.getPort())) {
             client.write(startupPacket(196608, defaultParams("memgres", "memgres")));
             Msg auth = client.read();
-            assertEquals('R', auth.type);
+            assertEquals('R', auth.type, "the first reply is AuthenticationOk");
+            assertEquals(0, auth.int32(0),
+                    "AuthenticationOk is code 0; a password challenge would be 3 or 10");
+            // Nothing is asked of the client before it may run a statement.
+            client.finishStartup("");
             client.write(query("SELECT 1"));
-            List<String> said = client.readUntilQuiet();
-            assertEquals("E[08P01] expected password response, got message type 81 <closed>",
-                    String.join(" ", said));
+            assertEquals("T D C[SELECT 1] Z[I] <waiting>",
+                    String.join(" ", client.readUntilQuiet()));
         }
     }
 }

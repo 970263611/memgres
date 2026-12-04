@@ -38,7 +38,7 @@ class DerivedRelationTypesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("DROP VIEW IF EXISTS drt_v CASCADE");
         exec("DROP TABLE IF EXISTS drt_u CASCADE");

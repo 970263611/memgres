@@ -187,35 +187,128 @@ class PgWireBinaryCodec {
 
     // ---- Decoding: binary COPY fields ----
 
-    /** Decode a binary COPY field into a string representation. */
+    /**
+     * Decode a binary COPY field into a string representation.
+     *
+     * <p>Whatever a type's binary form is, the field is read as that form and handed on as the
+     * text the type's input function takes. Read as UTF-8 instead, a date arrived as four bytes
+     * of a day count and the input function refused them with "invalid input syntax for type
+     * date" — which is what PostgreSQL answers for text COPY fed binary data, and not what it
+     * answers here.
+     */
     static String decodeBinaryField(byte[] data, DataType type) {
         if (type == null) return new String(data, StandardCharsets.UTF_8);
         switch (type) {
             case BOOLEAN:
+                requireFieldLength(data, 1);
                 return data[0] == 1 ? "t" : "f";
             case SMALLINT:
             case SMALLSERIAL:
+                requireFieldLength(data, 2);
                 return Short.toString((short) readInt2(data, 0));
             case INTEGER:
             case SERIAL:
             case OID:
+                requireFieldLength(data, 4);
                 return Integer.toString(readInt4(data, 0));
             case BIGINT:
             case BIGSERIAL:
+                requireFieldLength(data, 8);
                 return Long.toString(readInt8(data, 0));
             case REAL:
+                requireFieldLength(data, 4);
                 return com.memgres.engine.PgFloatFormat.float4out(Float.intBitsToFloat(readInt4(data, 0)));
             case DOUBLE_PRECISION:
+                requireFieldLength(data, 8);
                 return com.memgres.engine.PgFloatFormat.float8out(Double.longBitsToDouble(readInt8(data, 0)));
             case UUID: {
+                requireFieldLength(data, 16);
                 long msb = readInt8(data, 0);
                 long lsb = readInt8(data, 8);
                 return new UUID(msb, lsb).toString();
             }
             case NUMERIC:
                 return decodeBinaryNumeric(data);
+            // A date is four bytes of days since 2000-01-01, with the two saturated values
+            // PostgreSQL reserves for its infinities. Read as text, "2024-06-15" came in as
+            // 0x00 0x00 ... and the date input function refused it.
+            case DATE: {
+                requireFieldLength(data, 4);
+                int days = readInt4(data, 0);
+                if (days == 0x7FFFFFFF) return "infinity";
+                if (days == 0x80000000) return "-infinity";
+                return LocalDate.of(2000, 1, 1).plusDays(days).toString();
+            }
+            // A timestamp is eight bytes of microseconds since 2000-01-01; its infinities are
+            // the saturated 64-bit values. Written back in the form the type prints.
+            case TIMESTAMP: {
+                requireFieldLength(data, 8);
+                long micros = readInt8(data, 0);
+                if (micros == Long.MAX_VALUE) return "infinity";
+                if (micros == Long.MIN_VALUE) return "-infinity";
+                LocalDateTime epoch = LocalDateTime.of(2000, 1, 1, 0, 0, 0);
+                return written(epoch.plusNanos(micros * 1000));
+            }
+            case TIMESTAMPTZ: {
+                requireFieldLength(data, 8);
+                long micros = readInt8(data, 0);
+                if (micros == Long.MAX_VALUE) return "infinity";
+                if (micros == Long.MIN_VALUE) return "-infinity";
+                OffsetDateTime epoch = OffsetDateTime.of(2000, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
+                OffsetDateTime at = epoch.plusNanos(micros * 1000);
+                return written(at.toLocalDateTime()) + "+00";
+            }
+            // A time is eight bytes of microseconds since midnight; a timetz carries four more
+            // for the zone offset as PostgreSQL stores it (seconds west of UTC, negated).
+            case TIME: {
+                requireFieldLength(data, 8);
+                return written(LocalTime.ofNanoOfDay(readInt8(data, 0) * 1000));
+            }
+            case TIMETZ: {
+                requireFieldLength(data, 12);
+                long micros = readInt8(data, 0);
+                int offsetSecs = readInt4(data, 8);
+                int totalSeconds = -offsetSecs;
+                String sign = totalSeconds < 0 ? "-" : "+";
+                int abs = Math.abs(totalSeconds);
+                String zone = String.format("%s%02d:%02d", sign, abs / 3600, (abs % 3600) / 60);
+                return written(LocalTime.ofNanoOfDay(micros * 1000)) + zone;
+            }
+            // An interval is microseconds, days, then months, in that order.
+            case INTERVAL: {
+                requireFieldLength(data, 16);
+                return new PgInterval(readInt4(data, 12), readInt4(data, 8), readInt8(data, 0)).toString();
+            }
+            // Money is eight bytes of the smallest unit the locale counts in.
+            case MONEY: {
+                requireFieldLength(data, 8);
+                return new com.memgres.engine.PgMoney(
+                        BigDecimal.valueOf(readInt8(data, 0), 2)).toString();
+            }
+            // A bytea in binary form is the bytes themselves; the text input function takes
+            // them back as the hex form it prints.
+            case BYTEA: {
+                StringBuilder hex = new StringBuilder(data.length * 2 + 2);
+                hex.append("\\x");
+                for (byte b : data) hex.append(String.format("%02x", Integer.valueOf(b & 0xFF)));
+                return hex.toString();
+            }
+            case INT4_ARRAY:
+                return decodeBinaryInt4Array(data);
+            case TEXT_ARRAY:
+                return decodeBinaryTextArray(data);
             default:
                 return new String(data, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * The refusal PostgreSQL raises when a field's binary form is shorter than its type: the
+     * stream is malformed COPY data, and it names the type's length, not the value it hoped for.
+     */
+    private static void requireFieldLength(byte[] data, int needed) {
+        if (data.length < needed) {
+            throw new MemgresException("insufficient data left in message", "22P04");
         }
     }
 
@@ -621,6 +714,17 @@ class PgWireBinaryCodec {
                             buf.writeByte(Integer.parseInt(octets[i], 16));
                         }
                     }
+                    break;
+                }
+                case JSONB: {
+                    // jsonb's binary form is the format version byte (1) followed by the JSON
+                    // text -- the version byte is part of the value, so the length prefix is
+                    // one longer than the text. Missing it made every jsonb binary value two
+                    // bytes short of what PostgreSQL sends and unreadable to the reader.
+                    byte[] json = PgWireValueFormatter.formatValue(val, null).getBytes(StandardCharsets.UTF_8);
+                    buf.writeInt(json.length + 1);
+                    buf.writeByte(1);
+                    buf.writeBytes(json);
                     break;
                 }
                 default: {

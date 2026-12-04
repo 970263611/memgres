@@ -21,7 +21,7 @@ class CountArgumentWidthTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE caw_t (t text, n int)");
         exec("INSERT INTO caw_t VALUES ('abcde', 3)");

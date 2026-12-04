@@ -7,12 +7,16 @@ import com.memgres.engine.plpgsql.PlpgsqlExecutor;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles CREATE/ALTER/DROP for types, functions, triggers, sequences, domains, and generic DROP dispatch.
  * Extracted from DdlExecutor to separate concerns.
  */
 class DdlObjectExecutor {
+
+    private static final Logger LOG = LoggerFactory.getLogger(DdlObjectExecutor.class);
     private final DdlExecutor ddl;
     private final AstExecutor executor;
 
@@ -24,7 +28,17 @@ class DdlObjectExecutor {
     // ---- CREATE TYPE ----
 
     QueryResult executeCreateType(CreateTypeStmt stmt) {
-        ddl.checkPgCatalogWriteProtection();
+        // PostgreSQL blocks system-catalog *relations* behind allow_system_table_mods, but a
+        // type with no relation of its own -- an enum, a domain, a shell -- is created in
+        // pg_catalog by a superuser whose search path names it explicitly. Measured on
+        // PostgreSQL 18 with the path's user schema dropped out from under the session.
+        boolean pgCatalogByExplicitPath = executor.defaultSchema().equalsIgnoreCase("pg_catalog")
+                && stmt.schemaName() == null
+                && executor.isCurrentUserSuperuser()
+                && executor.searchPathNamesPgCatalogExplicitly();
+        if (!pgCatalogByExplicitPath) {
+            ddl.checkPgCatalogWriteProtection();
+        }
         String name = stmt.name();
         // A type lands in the schema written before its name, or in the one a CREATE lands in.
         // Only that schema's own namespace decides whether the name is free, so a.e and b.e are
@@ -1352,12 +1366,22 @@ class DdlObjectExecutor {
         if (stmt.schema() == null) {
             String targetSchema = executor.defaultSchema();
             if ("pg_catalog".equals(targetSchema)) {
-                throw new MemgresException("permission denied to create function in schema pg_catalog", "42501");
+                // PostgreSQL 18 measured: a search path that names pg_catalog explicitly and
+                // whose other entries are gone makes pg_catalog the creation target, and a
+                // superuser creates there. When the path only reached pg_catalog through the
+                // entry that is always appended, no schema was selected and PG refuses.
+                if (!executor.isCurrentUserSuperuser()
+                        || !executor.searchPathNamesPgCatalogExplicitly()) {
+                    throw new MemgresException("permission denied to create function in schema pg_catalog", "42501");
+                }
             }
             if ("information_schema".equals(targetSchema)) {
                 throw new MemgresException("no schema has been selected to create in", "3F000");
             }
-            if (executor.database.getSchema(targetSchema) == null) {
+            // pg_catalog is a virtual schema: it is not stored in the Database, but a superuser
+            // who reached it through an explicit path entry creates there, as PostgreSQL allows.
+            if (!"pg_catalog".equals(targetSchema)
+                    && executor.database.getSchema(targetSchema) == null) {
                 throw new MemgresException("no schema has been selected to create in", "3F000");
             }
         }
@@ -4226,7 +4250,7 @@ class DdlObjectExecutor {
                 }
                 indexOwner = t;
                 t.getConstraints().removeIf(sc -> sc.getName().equalsIgnoreCase(bareIndexName));
-            } catch (MemgresException ignored) {}
+            } catch (MemgresException ignored) { LOG.debug("drop index: constraint removal skipped for '{}'", bareIndexName, ignored); }
         }
         // DDL is transactional, so a drop whose statement or transaction rolls back never
         // happened. Without a record of what went, a rolled-back DROP INDEX left the index gone
@@ -4268,7 +4292,7 @@ class DdlObjectExecutor {
                     }
                     childOwner = t;
                     t.getConstraints().removeIf(sc -> sc.getName().equalsIgnoreCase(childName));
-                } catch (MemgresException ignored) { }
+                } catch (MemgresException ignored) { LOG.debug("drop index: child constraint removal skipped for '{}'", childName, ignored); }
             }
             executor.recordUndo(new DroppedIndexUndo(executor.database, childKey, childOwner,
                     childEnforced));
@@ -6887,7 +6911,7 @@ class DdlObjectExecutor {
                                             "function " + funcName + "(text) does not exist", "42883");
                                 }
                             }
-                        } catch (Exception ignored) {}
+                        } catch (Exception ignored) { LOG.debug("create index: expression function resolution skipped", ignored); }
                         continue;
                     }
                     int colIdx = idxTable.getColumnIndex(col);
@@ -6920,7 +6944,7 @@ class DdlObjectExecutor {
                         if ("42703".equals(me.getSqlState()) || "42P01".equals(me.getSqlState())
                                 || "42883".equals(me.getSqlState())) throw me;
                         // Other errors ignored
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) { LOG.debug("create index: tolerant fallback during validation", ignored); }
                 }
                 DdlIndexValidator.validateIncludeColumns(idxTable, s.includeColumns());
             } catch (MemgresException e) {
@@ -6969,7 +6993,7 @@ class DdlObjectExecutor {
                     if (s.whereClause() != null) {
                         try {
                             wherePred = com.memgres.engine.parser.Parser.parseExpression(s.whereClause());
-                        } catch (Exception ignored) {}
+                        } catch (Exception ignored) { LOG.debug("create index: WHERE predicate '{}' not parseable, stored as text only", s.whereClause(), ignored); }
                     }
                     // Parse expression columns if any. A key that names a column of the relation
                     // is that column whatever characters its name happens to hold: "A b" is one
@@ -7129,7 +7153,7 @@ class DdlObjectExecutor {
                                     idxTable2.getColumns());
                             idxTable2.buildIndex(tableIdx);
                         }
-                    } catch (MemgresException ignored) {}
+                    } catch (MemgresException ignored) { LOG.debug("create index: partial index rebuild skipped", ignored); }
                 }
             }
         }
@@ -7145,7 +7169,7 @@ class DdlObjectExecutor {
                     try {
                         Expression predExpr = com.memgres.engine.parser.Parser.parseExpression(s.whereClause());
                         sc.setWhereExpr(predExpr);
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) { LOG.debug("unique index: WHERE predicate '{}' not parseable, stored as text only", s.whereClause(), ignored); }
                 }
                 // For expression-based indexes (e.g., lower(email), (a + b)), parse and store the expressions
                 // Detect expressions: contains parens, operators, or spaces (not a simple column name)
@@ -7193,7 +7217,7 @@ class DdlObjectExecutor {
                                 Database.idxKey(partitionedSchema, s.name()));
                     }
                 }
-            } catch (MemgresException ignored) {}
+            } catch (MemgresException ignored) { LOG.debug("create index: registration fallback skipped", ignored); }
         }
         return QueryResult.message(QueryResult.Type.SET, "CREATE INDEX");
     }
@@ -7224,7 +7248,7 @@ class DdlObjectExecutor {
             checkExprVirtualColumnRefs(predExpr, table);
         } catch (MemgresException me) {
             throw me;
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { LOG.debug("virtual column predicate check skipped: expression not fully parsed", ignored); }
     }
 
     private void checkExprVirtualColumnRefs(Expression expr, Table table) {

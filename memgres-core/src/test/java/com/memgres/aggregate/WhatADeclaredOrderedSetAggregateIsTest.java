@@ -27,7 +27,7 @@ class WhatADeclaredOrderedSetAggregateIsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE AGGREGATE zxb_cont (float8 ORDER BY float8) ("
                 + " SFUNC = ordered_set_transition, STYPE = internal,"
                 + " FINALFUNC = percentile_cont_float8_final)");

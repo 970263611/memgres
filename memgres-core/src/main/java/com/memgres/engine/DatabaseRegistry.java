@@ -12,11 +12,10 @@ public class DatabaseRegistry {
     private final String defaultDbName;
     private int maxConnections = 100;
     private int maxPreparedTransactions = 0;
-    private boolean autoCreateDatabases = true;
     /**
-     * Ceiling on databases a client can cause to be created before it authenticates. Startup
-     * may name any database and auto-creation honours it, so without a bound an unauthenticated
-     * client can grow this map without limit by connecting with a new database name each time.
+     * Ceiling on the number of databases one client can cause to be created. A startup packet
+     * names a database and an unknown name is created, so without a bound a client could grow
+     * this map without limit simply by connecting with a new name each time.
      */
     private int maxDatabases = 100;
 
@@ -95,13 +94,5 @@ public class DatabaseRegistry {
         for (Database db : databases.values()) {
             db.setMaxPreparedTransactions(max);
         }
-    }
-
-    public boolean isAutoCreateDatabases() {
-        return autoCreateDatabases;
-    }
-
-    public void setAutoCreateDatabases(boolean autoCreateDatabases) {
-        this.autoCreateDatabases = autoCreateDatabases;
     }
 }

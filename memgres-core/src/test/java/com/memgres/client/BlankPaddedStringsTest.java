@@ -25,7 +25,7 @@ class BlankPaddedStringsTest {
     @BeforeAll
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE bp_t (c char(5), t text)");
             st.execute("INSERT INTO bp_t VALUES ('ab', 'ab')");

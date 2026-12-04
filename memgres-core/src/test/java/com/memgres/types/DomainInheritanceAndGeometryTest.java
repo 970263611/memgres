@@ -32,7 +32,7 @@ class DomainInheritanceAndGeometryTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE DOMAIN dg_pos AS int CHECK (VALUE > 0)");
         exec("CREATE DOMAIN dg_small AS dg_pos CHECK (VALUE < 100)");

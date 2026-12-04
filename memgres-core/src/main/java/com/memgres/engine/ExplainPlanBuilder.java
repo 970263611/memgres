@@ -66,6 +66,19 @@ final class ExplainPlanBuilder {
             return result;
         }
         ExplainPlan node = fromItem(sel.from().get(0));
+        // A single table read through a WHERE the executor can turn into index keys is an index
+        // scan: the plan names the scan the rows will actually come from, not the sequential
+        // shape a plan without index awareness would print for the same statement.
+        if (node.nodeType().startsWith("Seq Scan") && sel.where() != null
+                && !isConstantFalse(sel.where())
+                && sel.from().get(0) instanceof SelectStmt.TableRef) {
+            ExplainPlan indexScan = indexScanInstead(
+                    (SelectStmt.TableRef) sel.from().get(0), sel, node);
+            if (indexScan != null) {
+                addOutput(indexScan, sel);
+                return indexScan;
+            }
+        }
         for (int i = 1; i < sel.from().size(); i++) {
             // A comma-separated FROM list is a join with no condition.
             ExplainPlan loop = new ExplainPlan("Nested Loop");
@@ -85,6 +98,102 @@ final class ExplainPlanBuilder {
             node.detail("Filter", parenthesised(sel.where()));
         }
         return node;
+    }
+
+    /**
+     * The plan for a table read the executor will serve from an index, or null when the WHERE
+     * gives the executor no keys and the sequential scan stands.
+     *
+     * <p>The scan node is named the way PostgreSQL names it, with the index it runs; the conjuncts
+     * the probe will consume become the Index Cond, and what remains of the WHERE stays a Filter.
+     * The cost figures the executor's own plan line carries are left as they are: they estimate
+     * work in this engine's units, not PostgreSQL planner's.</p>
+     */
+    private ExplainPlan indexScanInstead(SelectStmt.TableRef ref, SelectStmt sel, ExplainPlan seqScan) {
+        Table table = executor.resolveTable(ref.schema, ref.table);
+        if (table == null) return null;
+        TableIndex index = executor.fromResolver.explainIndexChoice(
+                ref, table, sel.where(), executor.session);
+        if (index == null) return null;
+        String[] condColumns = conditionColumns(table, index);
+        List<Expression> consumed = new ArrayList<>();
+        List<Expression> remaining = new ArrayList<>();
+        for (Expression conjunct : flattenAnd(sel.where())) {
+            if (mentionsAny(conjunct, condColumns)) consumed.add(conjunct);
+            else remaining.add(conjunct);
+        }
+        if (consumed.isEmpty()) return null;
+        ExplainPlan node = new ExplainPlan("Index Scan using " + index.getConstraintName())
+                .on(ref.table, ref.alias);
+        StringBuilder cond = new StringBuilder();
+        for (int i = 0; i < consumed.size(); i++) {
+            if (i > 0) cond.append(" AND ");
+            cond.append(SqlUnparser.exprToSql(consumed.get(i)));
+        }
+        // The unparsed predicate already carries its own parentheses ("(id = 1)"); PostgreSQL
+        // wraps a many-predicate condition once more ("((a = 1) AND (b = 2))") and leaves a
+        // one-predicate condition as the unparsed form wrote it.
+        node.detail("Index Cond", consumed.size() > 1 ? "(" + cond + ")" : cond.toString());
+        if (!remaining.isEmpty()) {
+            StringBuilder filter = new StringBuilder();
+            for (int i = 0; i < remaining.size(); i++) {
+                if (i > 0) filter.append(" AND ");
+                filter.append(SqlUnparser.exprToSql(remaining.get(i)));
+            }
+            node.detail("Filter", "(" + filter + ")");
+        }
+        // Whatever the sequential node had carried (the alias, the relation) is re-stated here.
+        for (String[] detail : seqScan.details()) {
+            if (!"Index Cond".equals(detail[0]) && !"Filter".equals(detail[0])) {
+                node.detail(detail[0], detail[1]);
+            }
+        }
+        return node;
+    }
+
+    /** The column names the index is keyed on, lowercased. */
+    private String[] conditionColumns(Table table, TableIndex index) {
+        int[] colIndices = index.getColumnIndices();
+        String[] names = new String[colIndices.length];
+        for (int i = 0; i < colIndices.length; i++) {
+            names[i] = table.getColumns().get(colIndices[i]).getName().toLowerCase(java.util.Locale.ROOT);
+        }
+        return names;
+    }
+
+    /** AND-connected predicates only: an OR is one predicate the probe either takes or skips. */
+    private static List<Expression> flattenAnd(Expression where) {
+        List<Expression> out = new ArrayList<>();
+        collectAnd(where, out);
+        return out;
+    }
+
+    private static void collectAnd(Expression expr, List<Expression> out) {
+        if (expr instanceof BinaryExpr
+                && ((BinaryExpr) expr).op() == BinaryExpr.BinOp.AND) {
+            collectAnd(((BinaryExpr) expr).left(), out);
+            collectAnd(((BinaryExpr) expr).right(), out);
+            return;
+        }
+        out.add(expr);
+    }
+
+    /** Whether the expression names one of the columns, as a bare reference or qualified by alias. */
+    private static boolean mentionsAny(Expression expr, String[] columns) {
+        boolean[] found = {false};
+        AstWalk.forEach(expr, node -> {
+            if (found[0]) return;
+            if (node instanceof ColumnRef) {
+                String name = ((ColumnRef) node).column();
+                if (name != null) {
+                    String bare = name.toLowerCase(java.util.Locale.ROOT);
+                    for (String column : columns) {
+                        if (bare.equals(column)) { found[0] = true; return; }
+                    }
+                }
+            }
+        });
+        return found[0];
     }
 
     private ExplainPlan fromItem(SelectStmt.FromItem item) {

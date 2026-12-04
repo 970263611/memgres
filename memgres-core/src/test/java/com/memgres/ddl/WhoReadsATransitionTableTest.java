@@ -26,7 +26,7 @@ class WhoReadsATransitionTableTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         exec("CREATE TABLE zxf_t (i int)");
         exec("CREATE TABLE zxf_log (n int)");
     }

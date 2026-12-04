@@ -57,7 +57,7 @@ class FunctionRegisterTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -96,7 +96,7 @@ class FunctionRegisterTest {
 
     /** The engine's sources, which is where every call is dispatched from. */
     private static List<Path> engineSources() throws IOException {
-        Path dir = Paths.get("src", "main", "java", "com", "memgres", "engine");
+        Path dir = Paths.get("src", "main", "java", "world", "dahua", "tflhigh", "cache", "postgres", "engine");
         assertTrue(Files.isDirectory(dir), "engine sources not found at " + dir.toAbsolutePath());
         List<Path> sources = new ArrayList<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir, "*.java")) {

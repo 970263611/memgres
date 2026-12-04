@@ -43,7 +43,7 @@ class ArrayNullAndFilterValidationTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         try (Statement s = conn.createStatement()) {
             s.setQueryTimeout(10);
             s.execute("CREATE TABLE anf_t (id int PRIMARY KEY, v int, b int)");

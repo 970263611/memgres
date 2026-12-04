@@ -20,7 +20,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void createMultipleDatabases_connectToEach() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -43,7 +43,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void createDropRecreate_lifecycle() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -70,7 +70,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void createDuplicate_errors() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -97,7 +97,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropCurrentDatabase_errors() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -169,7 +169,7 @@ class MultipleDatabaseIsolationTest {
             assertTrue(memgres.getJdbcUrl().contains("/myapp"));
 
             try (Connection conn = DriverManager.getConnection(
-                    memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                    memgres.getJdbcUrl(), memgres.getUser(), "");
                  Statement s = conn.createStatement();
                  ResultSet rs = s.executeQuery("SELECT current_database()")) {
                 assertTrue(rs.next());
@@ -179,39 +179,49 @@ class MultipleDatabaseIsolationTest {
     }
 
     @Test
-    void autoCreateOff_rejectsUnknownDatabase() throws Exception {
+    void unknownDatabaseIsCreatedOnConnect() throws Exception {
+        // There is no switch for this: a client names a database, and the name is honoured.
+        // Refusing an unknown name would answer 3D000 to a client that has already said what
+        // it wants and cannot do anything about the refusal.
         try (Memgres memgres = Memgres.builder()
                 .port(0)
-                .autoCreateDatabases(false)
                 .build().start()) {
 
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
-            // Connecting to the default database should work
+            // Connecting to the default database works
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement();
                  ResultSet rs = s.executeQuery("SELECT 1")) {
                 assertTrue(rs.next());
             }
 
-            // Connecting to a non-existent database should fail
-            SQLException ex = assertThrows(SQLException.class,
-                    () -> DriverManager.getConnection(
-                            base + "/unknown_db", memgres.getUser(), memgres.getPassword()));
-            assertTrue(ex.getMessage().contains("does not exist")
-                    || ex.getSQLState() != null && ex.getSQLState().equals("3D000"),
-                    "Expected 3D000 or 'does not exist' message, got: " + ex.getMessage());
+            // An unknown name is created, and the session lands in it
+            try (Connection conn = connect(base, "unknown_db", memgres);
+                 Statement s = conn.createStatement();
+                 ResultSet rs = s.executeQuery("SELECT current_database()")) {
+                assertTrue(rs.next());
+                assertEquals("unknown_db", rs.getString(1));
+            }
+
+            // ...and it stays: a second connection finds the same database rather than a new one
+            try (Connection admin = connect(memgres);
+                 Statement s = admin.createStatement();
+                 ResultSet rs = s.executeQuery(
+                         "SELECT count(*) FROM pg_database WHERE datname = 'unknown_db'")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1), "the database must exist exactly once");
+            }
         }
     }
 
     @Test
-    void autoCreateOff_explicitCreateThenConnect() throws Exception {
+    void explicitCreateThenConnect() throws Exception {
         try (Memgres memgres = Memgres.builder()
                 .port(0)
-                .autoCreateDatabases(false)
                 .build().start()) {
 
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             // Explicitly create the database first
             try (Connection conn = connect(base, "memgres", memgres);
@@ -230,13 +240,12 @@ class MultipleDatabaseIsolationTest {
     }
 
     @Test
-    void autoCreateOn_connectCreatesDatabase() throws Exception {
+    void connectCreatesDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder()
                 .port(0)
-                .autoCreateDatabases(true)
                 .build().start()) {
 
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "auto_made", memgres);
                  Statement s = conn.createStatement();
@@ -254,7 +263,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void sameTableName_differentData_inTwoDatabases() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -294,7 +303,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void pgTables_isolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -325,7 +334,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void sequenceValues_independent() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -368,7 +377,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void preparedStatements_hitCorrectDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -421,7 +430,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void listenNotify_isolatedPerDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -476,7 +485,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void transaction_isolatedPerDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -678,7 +687,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void createDatabaseQuotedIdentifier() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -836,7 +845,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void unquotedName_isLowercased() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -857,7 +866,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void keywordAsDbName() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -884,7 +893,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dbNameWithUnderscoresAndDigits() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -907,7 +916,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropIfExistsOnCurrentDb_stillErrors55006() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -940,7 +949,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDefaultDbFromOtherConnection() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(base, "memgres", memgres);
                  Statement s = conn.createStatement()) {
@@ -969,7 +978,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void concurrentCreateSameName() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             // Two connections, both try to CREATE DATABASE with the same name
             try (Connection connA = connect(base, "memgres", memgres);
@@ -990,14 +999,13 @@ class MultipleDatabaseIsolationTest {
     }
 
     // -----------------------------------------------------------
-    // 16. Connection behavior with auto-create off
+    // 16. Connection behavior of the pre-created default database
     // -----------------------------------------------------------
 
     @Test
-    void autoCreateOff_defaultDbStillWorks() throws Exception {
+    void defaultDatabaseIsReadyBeforeAnyClientConnects() throws Exception {
         try (Memgres memgres = Memgres.builder()
                 .port(0)
-                .autoCreateDatabases(false)
                 .build().start()) {
 
             // The default database is pre-created, so connecting should work
@@ -1129,7 +1137,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void queryOnConnectionAfterDbDropped() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1204,7 +1212,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void informationSchema_isolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1236,7 +1244,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void functionsIsolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1263,7 +1271,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void viewsIsolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1293,7 +1301,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void enumTypesIsolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1326,7 +1334,7 @@ class MultipleDatabaseIsolationTest {
         // PostgreSQL has no USE command. You must open a new connection.
         // Verify current_database() stays constant throughout a connection's lifetime.
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1361,7 +1369,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void currentCatalog_matchesCurrentDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1387,7 +1395,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void createDatabase_fromNonDefaultConnection() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1417,7 +1425,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void autoCreatedDb_visibleInPgDatabase() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             // Connect to a database that doesn't exist yet (auto-create)
             try (Connection conn = connect(base, "auto_vis_db", memgres)) {
@@ -1445,7 +1453,7 @@ class MultipleDatabaseIsolationTest {
         // but are NOT in the DatabaseRegistry. Creating a database with
         // these names registers them in the registry.
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1470,7 +1478,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void quotedDbName_withHyphen() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1489,7 +1497,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void quotedDbName_withDot() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1539,7 +1547,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropWaitsForASessionThatIsOnItsWayOut() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
                 s.execute("CREATE DATABASE leaving_db");
@@ -1572,7 +1580,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropStillRefusesASessionThatStays() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
                 s.execute("CREATE DATABASE staying_db");
@@ -1596,7 +1604,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropAndRecreate_newDbIsFresh() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1634,7 +1642,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void schemasIsolated() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1665,7 +1673,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void pgStatActivity_showsCorrectDbName() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1754,7 +1762,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void concurrentDdl_onDifferentDatabases() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1797,7 +1805,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void jdbcConnectionGetCatalog() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -1888,7 +1896,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void snapshotRestore_defaultDbOnly() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             // Set up data in default database
             try (Connection conn = connect(memgres);
@@ -1967,7 +1975,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void quotedDbName_withUnicode() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -2041,7 +2049,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void alterDatabaseSet_doesNotAffectSession() throws Exception {
         try (Memgres memgres = Memgres.builder().port(0).build().start()) {
-            String base = "jdbc:postgresql://localhost:" + memgres.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + memgres.getPort();
 
             try (Connection conn = connect(memgres);
                  Statement s = conn.createStatement()) {
@@ -2181,19 +2189,19 @@ class MultipleDatabaseIsolationTest {
 
     private static Connection connect(Memgres memgres) throws SQLException {
         return DriverManager.getConnection(
-                memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+                memgres.getJdbcUrl(), memgres.getUser(), "");
     }
 
     private static Connection connect(String base, String dbName, Memgres memgres) throws SQLException {
         return DriverManager.getConnection(
-                base + "/" + dbName, memgres.getUser(), memgres.getPassword());
+                base + "/" + dbName, memgres.getUser(), "");
     }
 
     // ---- Section 50: DROP DATABASE rejects when other sessions are connected ----
     @Test
     void dropDatabase_failsWhenOtherSessionsConnected() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE target_db");
@@ -2219,7 +2227,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDatabase_forceTerminatesOtherSessions() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE force_target");
@@ -2251,7 +2259,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDatabase_ifExistsForce() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE ie_force_db");
@@ -2277,7 +2285,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDatabase_forceWithoutWith_terminatesSessions() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE paren_force_db");
@@ -2305,7 +2313,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDatabase_noForce_failsWithActiveSessions() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE no_force_db");
@@ -2335,7 +2343,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void alterDatabase_renameActuallyRenames() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE rename_source");
@@ -2378,7 +2386,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void alterDatabase_rename_errors() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 // Rename non-existent database
                 try (Statement s1 = c1.createStatement()) {
@@ -2432,7 +2440,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void alterDatabase_rename_inTransactionBlock_fails() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE txn_rename_db");
@@ -2457,7 +2465,7 @@ class MultipleDatabaseIsolationTest {
     @Test
     void dropDatabase_succeedsAfterAllSessionsDisconnect() throws Exception {
         try (Memgres m = Memgres.builder().port(0).defaultDatabaseName("main").build().start()) {
-            String base = "jdbc:postgresql://localhost:" + m.getPort();
+            String base = "jdbc:postgresql://127.0.0.1:" + m.getPort();
             try (Connection c1 = connect(base, "main", m)) {
                 try (Statement s1 = c1.createStatement()) {
                     s1.execute("CREATE DATABASE sess_test_db");

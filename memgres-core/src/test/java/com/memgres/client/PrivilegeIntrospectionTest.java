@@ -23,7 +23,7 @@ class PrivilegeIntrospectionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE pit_pv (i int, j text)");
         exec("CREATE VIEW pit_vw AS SELECT i FROM pit_pv");

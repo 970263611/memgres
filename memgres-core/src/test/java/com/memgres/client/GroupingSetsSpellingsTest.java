@@ -25,7 +25,7 @@ class GroupingSetsSpellingsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE gss_t (a text, b text, c int)");
         exec("INSERT INTO gss_t VALUES ('x','p',1),('x','q',2),('y','p',3),('y','q',4),('y','q',5)");

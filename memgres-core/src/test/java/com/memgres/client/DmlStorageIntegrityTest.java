@@ -40,7 +40,7 @@ class DmlStorageIntegrityTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         // Since PostgreSQL 15 the public schema grants CREATE to nobody, and memgres now says
         // so too. These tests are about something else, so the grant is made once here rather
@@ -5102,7 +5102,7 @@ void virtualColumnStillReadableWhenItsExpressionHolds() throws Exception {
     private void whileAnotherSessionHolds(String holding, Body body) throws Exception {
         try (Connection other = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             other.setAutoCommit(false);
             try (Statement s = other.createStatement()) {
                 s.execute(holding);
@@ -5321,7 +5321,7 @@ void virtualColumnStillReadableWhenItsExpressionHolds() throws Exception {
     void repeatableReadSnapshotsTheDatabaseAtItsFirstStatement() throws Exception {
         exec("DROP TABLE IF EXISTS zzw4f_late");
         try (Connection b = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             b.setAutoCommit(false);
             try (Statement s = b.createStatement()) {
                 s.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
@@ -5353,7 +5353,7 @@ void virtualColumnStillReadableWhenItsExpressionHolds() throws Exception {
     @Test
     void repeatableReadStillSeesARelationItCreatedItself() throws Exception {
         try (Connection b = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             b.setAutoCommit(false);
             try (Statement s = b.createStatement()) {
                 s.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
@@ -6072,7 +6072,7 @@ void virtualColumnStillReadableWhenItsExpressionHolds() throws Exception {
     /** One simple query per entry, answered as its message types and command tag. */
     private static List<String> rawSimpleQueries(List<String> sqls) throws IOException {
         List<String> out = new ArrayList<>();
-        try (Socket socket = new Socket("localhost", memgres.getPort())) {
+        try (Socket socket = new Socket("127.0.0.1", memgres.getPort())) {
             DataOutputStream to = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
             DataInputStream from = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             ByteArrayOutputStream startup = new ByteArrayOutputStream();
@@ -6090,7 +6090,7 @@ void virtualColumnStillReadableWhenItsExpressionHolds() throws Exception {
                 from.readFully(body);
                 if (type == 'R' && intAt(body) == 3) {
                     ByteArrayOutputStream pw = new ByteArrayOutputStream();
-                    cstring(new DataOutputStream(pw), memgres.getPassword());
+                    cstring(new DataOutputStream(pw), "");
                     to.writeByte('p');
                     to.writeInt(pw.size() + 4);
                     to.write(pw.toByteArray());

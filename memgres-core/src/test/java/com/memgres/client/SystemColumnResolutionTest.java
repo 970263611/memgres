@@ -32,7 +32,7 @@ class SystemColumnResolutionTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(),
-                memgres.getPassword());
+                "");
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE sysc_a (id int, v text)");
             st.execute("CREATE TABLE sysc_b (id int, w text)");

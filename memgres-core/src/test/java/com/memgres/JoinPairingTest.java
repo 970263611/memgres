@@ -40,7 +40,7 @@ class JoinPairingTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE jp_left(id int, k2 smallint, k8 bigint, kt text, kc char(6),"
                 + " kn numeric(12,2))");

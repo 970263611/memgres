@@ -6,6 +6,8 @@ import com.memgres.engine.parser.ast.*;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Orchestrator for DDL (Data Definition Language) and admin statement execution.
@@ -13,6 +15,8 @@ import java.util.stream.Collectors;
  */
 class DdlExecutor {
 
+
+    private static final Logger LOG = LoggerFactory.getLogger(DdlExecutor.class);
     final AstExecutor executor;
 
     // Delegate executors
@@ -695,7 +699,7 @@ class DdlExecutor {
             fullTypeName = isArray ? baseType + "[]" : baseType;
         }
         if (isArray) {
-            try { arrayElementType = DataType.fromPgName(baseType); } catch (Exception ignored) {}
+            try { arrayElementType = DataType.fromPgName(baseType); } catch (Exception ignored) { LOG.debug("array type parse fallback for '{}'", baseType, ignored); }
         }
 
         DataType dataType;
@@ -1209,7 +1213,7 @@ class DdlExecutor {
             checkVirtualColumnUdfExpr(parsed, db);
         } catch (MemgresException e) {
             throw e;
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { LOG.debug("virtual column UDF check skipped: expression not fully parsed", ignored); }
     }
 
     private static void checkVirtualColumnUdfExpr(Expression expr, Database db) {

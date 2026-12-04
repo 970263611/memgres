@@ -20,14 +20,14 @@ class ClientExtendedProtocolTest {
     @BeforeAll static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         // Use simple mode for setup, extended for actual tests
-        try (Connection setupConn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), memgres.getPassword())) {
+        try (Connection setupConn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple", memgres.getUser(), "")) {
             setupConn.setAutoCommit(true);
             try (Statement s = setupConn.createStatement()) {
                 try { s.execute("DROP TABLE IF EXISTS ext_t"); } catch (Exception ignored) {}
                 s.execute("CREATE TABLE ext_t(id serial PRIMARY KEY, name text)");
             }
         }
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
         try (Statement s = conn.createStatement()) {
             s.execute("INSERT INTO ext_t(name) VALUES ('test')");

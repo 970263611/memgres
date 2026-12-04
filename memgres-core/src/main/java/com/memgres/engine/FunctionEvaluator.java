@@ -1249,7 +1249,7 @@ class FunctionEvaluator {
                 return keptToPrecision(executor.currentInstant()
                         .atZoneSameInstant(TypeCoercion.sessionZone()).toLocalDateTime(), fn, ctx);
             case "version":
-                return "PostgreSQL 18.0";
+                return "PostgreSQL 18.7";
             case "gen_random_uuid":
                 return java.util.UUID.randomUUID();
             case "uuidv4":
@@ -4757,9 +4757,9 @@ class FunctionEvaluator {
         if (val instanceof java.time.OffsetDateTime) return (java.time.OffsetDateTime) val;
         if (val instanceof java.time.LocalTime) return ((java.time.LocalTime) val).atDate(java.time.LocalDate.of(1970, 1, 1));
         String s = val.toString().trim();
-        try { return java.time.LocalDate.parse(s); } catch (Exception ignored) {}
-        try { return java.time.LocalDateTime.parse(s.replace(" ", "T")); } catch (Exception ignored) {}
-        try { return java.time.OffsetDateTime.parse(s); } catch (Exception ignored) {}
+        try { return java.time.LocalDate.parse(s); } catch (Exception ignored) { LOG.debug("OVERLAPS: '{}' not a plain date, trying datetime", s, ignored); }
+        try { return java.time.LocalDateTime.parse(s.replace(" ", "T")); } catch (Exception ignored) { LOG.debug("OVERLAPS: '{}' not a datetime, trying offset datetime", s, ignored); }
+        try { return java.time.OffsetDateTime.parse(s); } catch (Exception ignored) { LOG.debug("OVERLAPS: '{}' not an offset datetime", s, ignored); }
         throw new MemgresException("cannot convert value to temporal type for OVERLAPS: " + s, "42804");
     }
 
@@ -4784,7 +4784,7 @@ class FunctionEvaluator {
         }
         // Try as a date/timestamp string
         String s = endOrInterval.toString().trim();
-        try { return toTemporal(endOrInterval); } catch (Exception ignored) {}
+        try { return toTemporal(endOrInterval); } catch (Exception ignored) { LOG.debug("temporal range: end value not temporal, trying interval", ignored); }
         // Try parsing as interval string and add to start
         PgInterval iv = PgInterval.parse(s);
         if (start instanceof java.time.LocalDate) return iv.addTo((java.time.LocalDate) start);

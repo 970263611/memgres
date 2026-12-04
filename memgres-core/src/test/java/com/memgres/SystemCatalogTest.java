@@ -20,7 +20,7 @@ class SystemCatalogTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
-                "jdbc:postgresql://localhost:" + memgres.getPort() + "/test",
+                "jdbc:postgresql://127.0.0.1:" + memgres.getPort() + "/test",
                 "test", "test"
         );
 
@@ -186,7 +186,7 @@ class SystemCatalogTest {
             ResultSet rs = stmt.executeQuery(
                     "SELECT setting FROM pg_settings WHERE name = 'server_version'");
             assertTrue(rs.next());
-            assertEquals("18.0", rs.getString("setting"));
+            assertEquals("18.7", rs.getString("setting"));
         }
     }
 
@@ -323,7 +323,7 @@ class SystemCatalogTest {
             ResultSet rs = stmt.executeQuery("SELECT version()");
             assertTrue(rs.next());
             String version = rs.getString(1);
-            assertTrue(version.contains("PostgreSQL") && version.contains("18.0"));
+            assertTrue(version.contains("PostgreSQL") && version.contains("18.7"));
         }
     }
 
@@ -332,7 +332,7 @@ class SystemCatalogTest {
         try (Statement stmt = conn.createStatement()) {
             ResultSet rs = stmt.executeQuery("SELECT current_setting('server_version')");
             assertTrue(rs.next());
-            assertEquals("18.0", rs.getString(1));
+            assertEquals("18.7", rs.getString(1));
         }
     }
 

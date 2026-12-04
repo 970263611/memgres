@@ -67,7 +67,7 @@ class RowIdentityAndProtocolFramesTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE pbf_t (i int, j text)");
         exec("INSERT INTO pbf_t VALUES (1, 'a')");
@@ -161,7 +161,7 @@ class RowIdentityAndProtocolFramesTest {
     /** A second session of its own, so a transaction is never left on the shared connection. */
     private static Connection session() throws SQLException {
         Connection c = DriverManager.getConnection(memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }
@@ -1541,7 +1541,7 @@ class RowIdentityAndProtocolFramesTest {
         // field, so the width Bind holds a list against is worked out on ordinary client traffic:
         // a width read wrongly would refuse every such Bind.
         try (Connection c = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword())) {
+                memgres.getUser(), "")) {
             run(c, "CREATE TABLE pbf_x (i int, j text, k int)",
                     "INSERT INTO pbf_x VALUES (1,'a',10),(2,'b',20),(3,'c',30)");
             try (PreparedStatement ps = c.prepareStatement(

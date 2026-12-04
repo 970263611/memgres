@@ -27,7 +27,7 @@ class Round14RowLockingTest {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(
                 memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
     }
 
@@ -139,7 +139,7 @@ class Round14RowLockingTest {
             // Second connection attempts NOWAIT → should error with SQLSTATE 55P03
             try (Connection c2 = DriverManager.getConnection(
                     memgres.getJdbcUrl() + "?preferQueryMode=simple",
-                    memgres.getUser(), memgres.getPassword())) {
+                    memgres.getUser(), "")) {
                 c2.setAutoCommit(false);
                 SQLException ex = assertThrows(SQLException.class, () -> {
                     try (Statement s2 = c2.createStatement();

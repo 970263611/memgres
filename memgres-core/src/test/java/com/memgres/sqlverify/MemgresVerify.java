@@ -6,7 +6,7 @@ import java.util.*;
 public class MemgresVerify {
     public static void main(String[] args) throws Exception {
         Memgres m = Memgres.builder().port(0).build().start();
-        Connection conn = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), m.getPassword());
+        Connection conn = DriverManager.getConnection(m.getJdbcUrl(), m.getUser(), "");
         System.out.println("Running SQL verification against memgres...\n");
         List<SqlVerifyHarness.FileResult> results = SqlVerifyHarness.runAll(conn);
         Path outputPath = SqlVerifyHarness.findResourceDir().resolve("memgres-results.txt");

@@ -45,7 +45,7 @@ class GroupingSemanticsTest {
     static void setUp() throws Exception {
         memgres = Memgres.builder().port(0).build().start();
         conn = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         conn.setAutoCommit(true);
         exec("CREATE TABLE gsm_nokey (a int, b text)");
         exec("INSERT INTO gsm_nokey VALUES (1,'p'),(1,'q'),(2,'r')");

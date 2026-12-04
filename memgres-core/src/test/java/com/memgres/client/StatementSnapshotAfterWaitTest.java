@@ -33,7 +33,7 @@ class StatementSnapshotAfterWaitTest {
 
     private static Connection open() throws SQLException {
         Connection c = DriverManager.getConnection(memgres.getJdbcUrl(),
-                memgres.getUser(), memgres.getPassword());
+                memgres.getUser(), "");
         c.setAutoCommit(true);
         return c;
     }

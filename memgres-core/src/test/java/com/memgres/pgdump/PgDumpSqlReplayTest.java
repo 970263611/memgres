@@ -24,13 +24,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 把 scripts/pgdump-sql 下的三份 SQL 作为 JUnit 测试直接执行。
+ * Executes the three SQL scripts under scripts/pgdump-sql directly as JUnit tests.
  *
- * <p>原本这 69 条 pgdump 集成场景因缺少 pg_dump 18 被 {@code @EnabledIf} 跳过，
- * SQL 脚本只能靠 psql 手工跑。本测试用内嵌 Memgres 实例回放同一份 SQL，
- * 让 {@code mvn test} 自动执行构造 + 指纹 + 行为断言，不再依赖外部 pg_dump/psql。</p>
+ * <p>These 69 pgdump integration scenarios used to be skipped via {@code @EnabledIf}
+ * because pg_dump 18 was unavailable, leaving the SQL scripts to be run by hand with
+ * psql. This test replays the very same SQL against an embedded Memgres instance so
+ * that {@code mvn test} automatically runs construction + fingerprint + behavior
+ * assertions, removing the dependency on an external pg_dump/psql setup.</p>
  *
- * <p>同一份 SQL 仍被 run_roundtrip.sh 用 psql 做源库/目标库 diff，测试与脚本共用数据源。</p>
+ * <p>The same SQL is still diffed source-database vs target-database by run_roundtrip.sh
+ * with psql; tests and shell scripts share the one data source.</p>
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class PgDumpSqlReplayTest {
@@ -44,10 +47,11 @@ class PgDumpSqlReplayTest {
     static void start() throws Exception {
         sqlDir = locateSqlDir();
         memgres = Memgres.builder().port(0).build().start();
-        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        conn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
         conn.setAutoCommit(true);
 
-        // 建参考 schema + 数据：01_setup_reference.sql 的每条 DDL/DML 都真实执行
+        // Build the reference schema + data: every DDL/DML statement in
+        // 01_setup_reference.sql is really executed against the engine
         setupStatements = 0;
         for (SqlReplay.Chunk chunk : SqlReplay.parse(SqlReplay.read(sqlDir.resolve("01_setup_reference.sql")))) {
             for (String stmt : chunk.statements) {
@@ -63,7 +67,7 @@ class PgDumpSqlReplayTest {
         if (memgres != null) memgres.close();
     }
 
-    /** 兼容 Maven 模块根目录与仓库根目录两种工作目录。 */
+    /** Works both when the working directory is the Maven module root and the repository root. */
     static Path locateSqlDir() {
         List<Path> candidates = Arrays.asList(
                 Paths.get("scripts", "pgdump-sql"),
@@ -74,7 +78,7 @@ class PgDumpSqlReplayTest {
                 return p;
             }
         }
-        throw new IllegalStateException("找不到 pgdump-sql 目录，尝试过: " + candidates);
+        throw new IllegalStateException("Cannot locate the pgdump-sql directory, tried: " + candidates);
     }
 
     static String q1(String sql) throws SQLException {
@@ -85,9 +89,9 @@ class PgDumpSqlReplayTest {
 
     @Test
     @Order(1)
-    @DisplayName("setup 脚本建出参考 schema 与数据")
+    @DisplayName("setup script builds the reference schema and data")
     void referenceSchemaSetupIsValid() throws Exception {
-        assertTrue(setupStatements >= 60, "setup 执行语句数过少: " + setupStatements);
+        assertTrue(setupStatements >= 60, "Too few setup statements executed: " + setupStatements);
         assertEquals("3", q1("SELECT count(*) FROM customers"));
         assertEquals("3", q1("SELECT count(*) FROM orders"));
         assertEquals("4", q1("SELECT count(*) FROM order_items"));
@@ -99,7 +103,7 @@ class PgDumpSqlReplayTest {
 
     @Test
     @Order(2)
-    @DisplayName("指纹脚本 39 组查询全部可执行")
+    @DisplayName("All 39 fingerprint query groups are executable")
     void fingerprintQueriesAllExecutable() throws Exception {
         List<SqlReplay.Chunk> chunks = SqlReplay.parse(SqlReplay.read(sqlDir.resolve("02_fingerprint.sql")));
         int queryGroups = 0;
@@ -108,17 +112,17 @@ class PgDumpSqlReplayTest {
                 if (stmt.toUpperCase().startsWith("SET ")) {
                     SqlReplay.executeLenient(conn, stmt);
                 } else {
-                    SqlReplay.query(conn, stmt); // 执行成功即通过，指纹值由 run_roundtrip.sh 做跨库 diff
+                    SqlReplay.query(conn, stmt); // executing successfully is the pass condition; actual fingerprint values are diffed cross-database by run_roundtrip.sh
                     queryGroups++;
                 }
             }
         }
-        assertEquals(39, queryGroups, "指纹查询组数应为 39");
+        assertEquals(39, queryGroups, "The number of fingerprint query groups should be 39");
     }
 
     @Test
     @Order(3)
-    @DisplayName("行为脚本 19 项断言无 FAIL")
+    @DisplayName("All 19 behavior checks pass without FAIL")
     void behaviorChecksHaveNoFailures() throws Exception {
         List<SqlReplay.Chunk> chunks = SqlReplay.parse(SqlReplay.read(sqlDir.resolve("03_behavior_check.sql")));
         List<String> results = null;
@@ -128,18 +132,18 @@ class PgDumpSqlReplayTest {
                 if (upper.startsWith("SET ")) {
                     SqlReplay.executeLenient(conn, stmt);
                 } else if (upper.startsWith("SELECT")) {
-                    results = SqlReplay.query(conn, stmt); // 捕获 check_result 结果集
+                    results = SqlReplay.query(conn, stmt); // capture the check_result result set
                 } else {
                     SqlReplay.execute(conn, stmt);
                 }
             }
         }
-        assertTrue(results != null, "行为脚本未产出 check_result 结果集");
-        assertEquals(19, results.size(), "行为检查项数应为 19");
+        assertTrue(results != null, "The behavior script produced no check_result result set");
+        assertEquals(19, results.size(), "The number of behavior checks should be 19");
         for (String row : results) {
             String[] cols = row.split("\\|", -1);
             assertFalse("FAIL".equals(cols.length > 1 ? cols[1] : ""),
-                    "行为断言失败: " + row);
+                    "Behavior assertion failed: " + row);
         }
     }
 }
