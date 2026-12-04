@@ -96,7 +96,7 @@ class FunctionRegisterTest {
 
     /** The engine's sources, which is where every call is dispatched from. */
     private static List<Path> engineSources() throws IOException {
-        Path dir = Paths.get("src", "main", "java", "world", "dahua", "tflhigh", "cache", "postgres", "engine");
+        Path dir = Paths.get("src", "main", "java", "com", "memgres", "engine");
         assertTrue(Files.isDirectory(dir), "engine sources not found at " + dir.toAbsolutePath());
         List<Path> sources = new ArrayList<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir, "*.java")) {

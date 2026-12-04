@@ -154,6 +154,13 @@ class PgWireBinaryCodec {
         if (paramOid == 1009 && bytes.length >= 12) {
             return decodeBinaryTextArray(bytes);
         }
+        // JSONB (OID 3802): one format-version byte (always 1) followed by the JSON text.
+        // Drivers that negotiate binary transfer (pgx, tokio-postgres, Npgsql) send jsonb
+        // parameters in this form; read as text the version byte rode along and the json
+        // input function answered "invalid input syntax for type json".
+        if (paramOid == 3802 && bytes.length >= 1 && bytes[0] == 1) {
+            return new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8);
+        }
         // Fallback: treat as text
         return new String(bytes, StandardCharsets.UTF_8);
     }
@@ -293,10 +300,150 @@ class PgWireBinaryCodec {
                 for (byte b : data) hex.append(String.format("%02x", Integer.valueOf(b & 0xFF)));
                 return hex.toString();
             }
+            // A jsonb in binary form is one format-version byte (always 1) followed by the JSON
+            // text. Decoded whole, the version byte rode along and the json input function
+            // answered "invalid input syntax for type json".
+            case JSONB: {
+                requireFieldLength(data, 1);
+                if (data[0] != 1) {
+                    throw new MemgresException("unsupported jsonb binary version "
+                            + (data[0] & 0xFF), "22P04");
+                }
+                return new String(data, 1, data.length - 1, StandardCharsets.UTF_8);
+            }
+            case INET:
+            case CIDR:
+                return decodeBinaryInet(data, type == DataType.CIDR);
+            case MACADDR: {
+                requireFieldLength(data, 6);
+                StringBuilder mac = new StringBuilder(17);
+                for (int i = 0; i < 6; i++) {
+                    if (i > 0) mac.append(':');
+                    mac.append(String.format("%02x", Integer.valueOf(data[i] & 0xFF)));
+                }
+                return mac.toString();
+            }
+            case MACADDR8: {
+                requireFieldLength(data, 8);
+                StringBuilder mac8 = new StringBuilder(23);
+                for (int i = 0; i < 8; i++) {
+                    if (i > 0) mac8.append(':');
+                    mac8.append(String.format("%02x", Integer.valueOf(data[i] & 0xFF)));
+                }
+                return mac8.toString();
+            }
+            case POINT: {
+                requireFieldLength(data, 16);
+                return "(" + f8(data, 0) + "," + f8(data, 8) + ")";
+            }
+            // A line is the three coefficients of Ax+By+C=0 in binary, which PostgreSQL
+            // prints in braces.
+            case LINE: {
+                requireFieldLength(data, 24);
+                return "{" + f8(data, 0) + "," + f8(data, 8) + "," + f8(data, 16) + "}";
+            }
+            case LSEG: {
+                requireFieldLength(data, 32);
+                return "[" + "(" + f8(data, 0) + "," + f8(data, 8) + "),"
+                        + "(" + f8(data, 16) + "," + f8(data, 24) + ")]";
+            }
+            // A box arrives as its two corners, upper-right first, and prints in that order.
+            case BOX: {
+                requireFieldLength(data, 32);
+                return "(" + f8(data, 0) + "," + f8(data, 8) + "),("
+                        + f8(data, 16) + "," + f8(data, 24) + ")";
+            }
+            // A path is one closed flag byte, then the point count, then the points; the whole
+            // list is wrapped in parens when closed and in brackets when open, each point in
+            // parens the way PostgreSQL prints them.
+            case PATH: {
+                requireFieldLength(data, 1);
+                boolean closed = data[0] == 1;
+                java.nio.ByteBuffer pb = java.nio.ByteBuffer.wrap(data, 1, data.length - 1);
+                int n = pb.getInt();
+                StringBuilder path = new StringBuilder(closed ? "(" : "[");
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) path.append(',');
+                    double x = Double.longBitsToDouble(pb.getLong());
+                    double y = Double.longBitsToDouble(pb.getLong());
+                    path.append("(").append(
+                            com.memgres.engine.PgFloatFormat.float8out(x))
+                            .append(",").append(
+                            com.memgres.engine.PgFloatFormat.float8out(y))
+                            .append(")");
+                }
+                return path.append(closed ? ")" : "]").toString();
+            }
+            // A polygon is just its point count and the points, printed in parens.
+            case POLYGON: {
+                requireFieldLength(data, 4);
+                java.nio.ByteBuffer pb = java.nio.ByteBuffer.wrap(data);
+                int n = pb.getInt();
+                StringBuilder poly = new StringBuilder();
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) poly.append(',');
+                    double x = Double.longBitsToDouble(pb.getLong());
+                    double y = Double.longBitsToDouble(pb.getLong());
+                    poly.append("(").append(
+                            com.memgres.engine.PgFloatFormat.float8out(x))
+                            .append(",").append(
+                            com.memgres.engine.PgFloatFormat.float8out(y))
+                            .append(")");
+                }
+                return poly.toString();
+            }
+            case CIRCLE: {
+                requireFieldLength(data, 24);
+                return "<(" + f8(data, 0) + "," + f8(data, 8) + "),"
+                        + f8(data, 16) + ">";
+            }
+            // A bit string is its length then the bits themselves, most significant first.
+            case BIT:
+            case VARBIT: {
+                requireFieldLength(data, 4);
+                int bitLen = readInt4(data, 0);
+                StringBuilder bits = new StringBuilder(bitLen);
+                for (int i = 0; i < bitLen; i++) {
+                    int b = data[1 + i / 8] & 0xFF;
+                    bits.append(((b >> (7 - (i % 8))) & 1) == 1 ? '1' : '0');
+                }
+                return bits.toString();
+            }
+            case INT4RANGE:
+            case INT8RANGE:
+            case NUMRANGE:
+            case DATERANGE:
+            case TSRANGE:
+            case TSTZRANGE:
+                return decodeBinaryRange(data, rangeElementType(type));
+            case BOOL_ARRAY:
+            case INT2_ARRAY:
             case INT4_ARRAY:
-                return decodeBinaryInt4Array(data);
+            case INT8_ARRAY:
+            case FLOAT4_ARRAY:
+            case FLOAT8_ARRAY:
+            case NUMERIC_ARRAY:
             case TEXT_ARRAY:
-                return decodeBinaryTextArray(data);
+            case VARCHAR_ARRAY:
+            case CHAR_ARRAY:
+            case NAME_ARRAY:
+            case DATE_ARRAY:
+            case TIMESTAMP_ARRAY:
+            case TIMESTAMPTZ_ARRAY:
+            case TIME_ARRAY:
+            case TIMETZ_ARRAY:
+            case UUID_ARRAY:
+            case BYTEA_ARRAY:
+            case JSON_ARRAY:
+            case JSONB_ARRAY:
+            case INET_ARRAY:
+            case INTERVAL_ARRAY:
+            case CIDR_ARRAY:
+            case POINT_ARRAY:
+            case BIT_ARRAY:
+            case VARBIT_ARRAY:
+            case OID_ARRAY:
+                return decodeBinaryArray(data);
             default:
                 return new String(data, StandardCharsets.UTF_8);
         }
@@ -309,6 +456,148 @@ class PgWireBinaryCodec {
     private static void requireFieldLength(byte[] data, int needed) {
         if (data.length < needed) {
             throw new MemgresException("insufficient data left in message", "22P04");
+        }
+    }
+
+    /** A double in wire form printed the way PostgreSQL prints one. */
+    private static String f8(byte[] data, int off) {
+        requireFieldLength(data, off + 8);
+        return com.memgres.engine.PgFloatFormat.float8out(
+                Double.longBitsToDouble(readInt8(data, off)));
+    }
+
+    /**
+     * An inet or cidr is family, bits, a redundant is-cidr byte, an address-length byte, then
+     * the address. The family reuses the socket constants: 2 is IPv4 and 3 is IPv6, which is
+     * why reading 1 as v4 turned every v4 address into a hex v6 string. A cidr always prints
+     * its netmask; an inet only when the address is not a bare host.
+     */
+    private static String decodeBinaryInet(byte[] data, boolean cidr) {
+        requireFieldLength(data, 5);
+        int family = data[0] & 0xFF;
+        int bits = data[1] & 0xFF;
+        int addrLen = data[3] & 0xFF;
+        byte[] addr = new byte[16];
+        System.arraycopy(data, 4, addr, 0, Math.min(16, Math.min(addrLen, data.length - 4)));
+        String ip;
+        int maxBits;
+        if (family == 2) {
+            ip = (addr[0] & 0xFF) + "." + (addr[1] & 0xFF) + "." + (addr[2] & 0xFF)
+                    + "." + (addr[3] & 0xFF);
+            maxBits = 32;
+        } else {
+            try {
+                ip = java.net.InetAddress.getByAddress(addr).getHostAddress();
+            } catch (Exception e) {
+                throw new MemgresException("invalid inet binary data", "22P04");
+            }
+            maxBits = 128;
+        }
+        if (cidr || bits != maxBits) ip += "/" + bits;
+        return ip;
+    }
+
+    /** The element type a range type is built over. */
+    private static DataType rangeElementType(DataType range) {
+        switch (range) {
+            case INT4RANGE: return DataType.INTEGER;
+            case INT8RANGE: return DataType.BIGINT;
+            case NUMRANGE: return DataType.NUMERIC;
+            case DATERANGE: return DataType.DATE;
+            case TSRANGE: return DataType.TIMESTAMP;
+            case TSTZRANGE: return DataType.TIMESTAMPTZ;
+            default: throw new MemgresException("not a range type: " + range, "22P04");
+        }
+    }
+
+    /**
+     * A range is one flag byte: bit 0x01 empty, 0x02 lower-inclusive, 0x04 upper-inclusive,
+     * 0x08 lower-infinite, 0x10 upper-infinite, 0x20/0x40 lower/upper null. When a bound is
+     * neither infinite nor null it follows as an int32 length plus the element in binary form.
+     */
+    private static String decodeBinaryRange(byte[] data, DataType elem) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(data);
+        int flags = buf.get() & 0xFF;
+        if ((flags & 0x01) != 0) return "empty";
+        String lo = "";
+        if ((flags & 0x08) == 0 && (flags & 0x20) == 0) lo = readRangeValue(buf, elem);
+        String hi = "";
+        if ((flags & 0x10) == 0 && (flags & 0x40) == 0) hi = readRangeValue(buf, elem);
+        return ((flags & 0x02) != 0 ? "[" : "(") + lo + "," + hi + ((flags & 0x04) != 0 ? "]" : ")");
+    }
+
+    /** One bound value: an int32 length then the element in its binary form. */
+    private static String readRangeValue(java.nio.ByteBuffer buf, DataType elem) {
+        int len = buf.getInt();
+        byte[] v = new byte[len];
+        buf.get(v);
+        return decodeBinaryField(v, elem);
+    }
+
+    /**
+     * The generic PG binary array: ndim, a has-null flag, the element oid, then per dimension
+     * a length and a lower bound, then every element as an int32 length (or -1 for null) plus
+     * its binary value. Elements print the way PostgreSQL prints them: numbers, booleans and
+     * datetimes bare, everything else double-quoted.
+     */
+    private static String decodeBinaryArray(byte[] data) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(data);
+        int ndim = buf.getInt();
+        if (ndim == 0) return "{}";
+        buf.getInt(); // hasnull flag
+        DataType elem = DataType.fromOid(buf.getInt());
+        int[] dims = new int[ndim];
+        int total = 1;
+        for (int i = 0; i < ndim; i++) {
+            dims[i] = buf.getInt();
+            buf.getInt(); // lower bound
+            total *= dims[i];
+        }
+        String[] elems = new String[total];
+        for (int i = 0; i < total; i++) {
+            int len = buf.getInt();
+            if (len == -1) {
+                elems[i] = null;
+            } else {
+                byte[] v = new byte[len];
+                buf.get(v);
+                elems[i] = decodeBinaryField(v, elem);
+            }
+        }
+        int[] pos = new int[1];
+        return arrayLiteral(elems, dims, 0, pos, elem);
+    }
+
+    private static String arrayLiteral(String[] elems, int[] dims, int dim, int[] pos, DataType elem) {
+        StringBuilder sb = new StringBuilder("{");
+        for (int i = 0; i < dims[dim]; i++) {
+            if (dim == dims.length - 1) {
+                String v = elems[pos[0]++];
+                if (v == null) {
+                    sb.append("NULL");
+                } else if (bareArrayElement(elem)) {
+                    sb.append(v);
+                } else {
+                    sb.append('"').append(v.replace("\\", "\\\\").replace("\"", "\\\""))
+                            .append('"');
+                }
+            } else {
+                sb.append(arrayLiteral(elems, dims, dim + 1, pos, elem));
+            }
+            if (i < dims[dim] - 1) sb.append(',');
+        }
+        return sb.append('}').toString();
+    }
+
+    /** Types PostgreSQL prints bare inside array literals: numeric, boolean, datetime. */
+    private static boolean bareArrayElement(DataType t) {
+        switch (t) {
+            case SMALLINT: case INTEGER: case BIGINT: case REAL: case DOUBLE_PRECISION:
+            case NUMERIC: case BOOLEAN: case OID:
+            case DATE: case TIMESTAMP: case TIMESTAMPTZ: case TIME: case TIMETZ:
+                return true;
+            default:
+                return false;
         }
     }
 

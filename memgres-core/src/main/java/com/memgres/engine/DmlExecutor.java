@@ -1864,8 +1864,8 @@ class DmlExecutor {
         // H35: honor explicit schema qualifier so a same-named temp table cannot shadow it
         Table table = executor.resolveTable(rowSchema, rowTableName, stmt.table().contains("."));
         Object[] row = new Object[table.getColumns().size()];
-        fillDefaults(table, row);
         List<Integer> colIndices = resolveColumnIndices(stmt, table);
+        fillCopyDefaults(table, row, colIndices, values, stmt.defaultString());
 
         // A GENERATED ALWAYS identity refuses a written value from INSERT and UPDATE, but not
         // from COPY: PostgreSQL lets COPY write the column as given, which is what carries the
@@ -1893,7 +1893,7 @@ class DmlExecutor {
 
             // DEFAULT option: replace marker string with column default
             if (val != null && stmt.defaultString() != null && val.equals(stmt.defaultString())) {
-                // Leave the default value that fillDefaults already set
+                // Leave the default value that fillCopyDefaults already set
                 continue;
             }
 
@@ -2105,6 +2105,30 @@ class DmlExecutor {
     private void fillDefaults(Table table, Object[] row) {
         for (int i = 0; i < table.getColumns().size(); i++) {
             row[i] = defaultValueFor(table, table.getColumns().get(i));
+        }
+    }
+
+    /**
+     * Defaults for a COPY row, filled only for the columns the statement does not supply.
+     * Filling every column evaluated a {@code nextval} default even where the stream carried
+     * the value explicitly, so a COPY of N rows silently consumed N numbers from the sequence
+     * and the next real insert jumped over the copied ids. A field carrying the DEFAULT marker
+     * counts as supplied for the column list but not for the value that lands in the row, so
+     * it takes the default here too.
+     */
+    private void fillCopyDefaults(Table table, Object[] row, List<Integer> suppliedIndices,
+                                  List<String> values, String defaultMarker) {
+        for (int i = 0; i < table.getColumns().size(); i++) {
+            boolean supplied = suppliedIndices.contains(i);
+            if (supplied && defaultMarker != null) {
+                int pos = suppliedIndices.indexOf(i);
+                if (pos < values.size() && defaultMarker.equals(values.get(pos))) {
+                    supplied = false;
+                }
+            }
+            if (!supplied) {
+                row[i] = defaultValueFor(table, table.getColumns().get(i));
+            }
         }
     }
 
