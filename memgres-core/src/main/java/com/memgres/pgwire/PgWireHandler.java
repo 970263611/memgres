@@ -39,6 +39,13 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     private PgWireCopyHandler copyHandler;
     private PgWireDescribeHelper describeHelper;
     private boolean connectionRegistered;
+    /**
+     * True once a startup packet has been accepted and the session is established. The decoder
+     * already refuses every ordinary message before startup (each pre-startup byte is read as a
+     * startup packet attempt), so this flag is a second wall in dispatch: if it ever fires,
+     * something is wrong in the decode layer and the connection is not worth answering.
+     */
+    private boolean startupComplete;
     private int backendPid;
     private byte[] backendSecretKey = new byte[0];
     /** The minor protocol version the client and this server settled on; 2 asks for more of us. */
@@ -197,6 +204,28 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                     break;
             }
             return;
+        }
+        // Nothing but the opening exchange is legal before a startup packet has been accepted,
+        // and the decoder enforces that: every pre-startup byte is read as a startup packet
+        // attempt, so an ordinary message can only arrive here after startup. The gate below is
+        // a second wall for anything that slips past both layers — if it ever fires, something
+        // is wrong in the decoder and the connection is not worth answering.
+        if (!startupComplete) {
+            switch (msg.getType()) {
+                case SSL_REQUEST:
+                case GSSENC_REQUEST:
+                case NEGOTIATE_PROTOCOL:
+                case STARTUP:
+                case TERMINATE:
+                    break; // the pre-startup exchange
+                default:
+                    LOG.warn("[PROTO] {} before startup; closing connection", msg.getType());
+                    sendFatal(ctx, "08P01",
+                            "expected startup packet, got frontend message type "
+                                    + frontendTypeOf(msg));
+                    closeAfterFlush(ctx);
+                    return;
+            }
         }
         switch (msg.getType()) {
             case SSL_REQUEST:
@@ -430,6 +459,7 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         // user name in that packet is the identity the connection runs as, and nothing else is
         // required of it. Everything the password reply used to do after a successful check
         // happens here and now.
+        startupComplete = true;
         completeStartup(ctx);
     }
 

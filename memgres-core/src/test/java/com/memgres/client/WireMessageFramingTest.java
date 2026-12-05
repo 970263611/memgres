@@ -209,6 +209,43 @@ class WireMessageFramingTest {
         }
     }
 
+    /**
+     * No ordinary message is legal before a startup packet has been accepted. PostgreSQL reads
+     * every pre-startup byte as a startup packet attempt, so a Query sent first is a malformed
+     * greeting whose declared length is nonsense: the server says nothing and drops the
+     * connection, which is what PG does with an unreadable greeting. The query must not run.
+     */
+    @Test
+    void aQueryBeforeStartupDropsTheConnectionSilently() throws Exception {
+        try (RawWireClient client = new RawWireClient(memgres.getPort())) {
+            client.write(query("SELECT 1"));
+            // Nothing is written back and the connection is closed: a bad greeting has no
+            // message to answer about, which is how PG treats an unreadable startup packet.
+            assertNull(client.read());
+            assertEquals(List.of("<closed>"), client.readUntilQuiet(),
+                    "no error response is sent for a bad greeting");
+        }
+    }
+
+    /** Extended-query work sent before startup is refused the same way a Query is. */
+    @Test
+    void aParseBeforeStartupDropsTheConnectionSilently() throws Exception {
+        try (RawWireClient client = new RawWireClient(memgres.getPort())) {
+            client.write(parse("SELECT 1"));
+            assertNull(client.read(), "a pre-startup Parse is a bad greeting, not a statement");
+        }
+    }
+
+    /** After a refused greeting the connection is gone; nothing later on it can run either. */
+    @Test
+    void aQueryBeforeStartupEndsTheConnectionForGood() throws Exception {
+        try (RawWireClient client = new RawWireClient(memgres.getPort())) {
+            client.write(concat(query("SELECT 1"), query("SELECT 2")));
+            assertNull(client.read());
+            assertNull(client.read());
+        }
+    }
+
     /** A length that does not cover its own field describes nothing, so nothing is said back. */
     @Test
     void aLengthShorterThanItsOwnFieldIsNotAnswered() throws Exception {
