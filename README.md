@@ -336,7 +336,7 @@ Memgres is designed for testing, not production. The following PostgreSQL featur
 
 | Category | Details |
 |----------|---------|
-| **Persistence** | In-memory by default; optional WAL + checkpoint disk persistence via `dataDir` (see Disk Persistence). |
+| **Persistence** | In-memory by default; optional WAL + checkpoint disk persistence via explicit `persistenceEnabled(true)` + `dataDir` (see Disk Persistence). |
 | **Index types** | Only btree indexes. No GiST, GIN, BRIN, SP-GiST, or hash indexes. |
 | **Extensions** | `CREATE EXTENSION` enables built-in support for **uuid-ossp**, **pgcrypto**, **pg_trgm**, **fuzzystrmatch**, and **unaccent**. C-based extensions (PostGIS, etc.) are not available. |
 | **COPY PROGRAM** | `COPY TO/FROM PROGRAM` (external command execution) is not supported. Use `COPY TO/FROM` with files or stdin/stdout instead. |
