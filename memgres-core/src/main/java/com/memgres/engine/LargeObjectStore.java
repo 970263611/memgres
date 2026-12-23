@@ -18,6 +18,34 @@ class LargeObjectStore {
     private final AtomicLong nextOid = new AtomicLong(100000);
     private final AtomicInteger nextFd = new AtomicInteger(1);
     private final Map<Integer, FdState> openFds = new ConcurrentHashMap<>();
+    /** Set when an object or the OID counter changed since the durability layer last wrote it out. */
+    private volatile boolean dirty = false;
+
+    boolean isDirty() { return dirty; }
+
+    void clearDirty() { dirty = false; }
+
+    /** Deep copy of every object and the next-OID counter, for a durable checkpoint or log record. */
+    Map<Long, byte[]> snapshotForPersistence() {
+        Map<Long, byte[]> copy = new java.util.LinkedHashMap<>();
+        for (Map.Entry<Long, byte[]> e : objects.entrySet()) {
+            copy.put(e.getKey(), e.getValue().clone());
+        }
+        return copy;
+    }
+
+    long nextOidForPersistence() { return nextOid.get(); }
+
+    /** Replace the whole store with the persisted state (used by recovery). */
+    void restoreFromPersistence(Map<Long, byte[]> saved, long savedNextOid) {
+        objects.clear();
+        for (Map.Entry<Long, byte[]> e : saved.entrySet()) {
+            objects.put(e.getKey(), e.getValue().clone());
+        }
+        nextOid.set(savedNextOid);
+        openFds.clear();
+        dirty = false;
+    }
 
     /** State for an open file descriptor. */
     static class FdState {
@@ -41,6 +69,7 @@ class LargeObjectStore {
             loid = nextOid.getAndIncrement();
         }
         objects.put(loid, data != null ? data.clone() : new byte[0]);
+        dirty = true;
         return loid;
     }
 
@@ -95,6 +124,7 @@ class LargeObjectStore {
             System.arraycopy(newData, 0, next, offset, newData.length);
             return next;
         });
+        dirty = true;
     }
 
     /**
@@ -105,6 +135,7 @@ class LargeObjectStore {
         if (removed == null) {
             throw new MemgresException("large object " + loid + " does not exist", "42704");
         }
+        dirty = true;
         return 1;
     }
 

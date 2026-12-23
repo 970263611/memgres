@@ -137,14 +137,24 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
     /** The frontend message being dispatched, so a failure can be answered the way PG answers it. */
     private byte currentFrontendType;
 
+    /** Max bytes a single COPY FROM STDIN may accumulate before the engine refuses it. */
+    private final long copyBufferLimitBytes;
+
     public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry) {
-        this(registry, cancelRegistry, "memgres");
+        this(registry, cancelRegistry, "memgres", PgWireServer.DEFAULT_COPY_BUFFER_LIMIT_BYTES);
     }
 
     public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String defaultUser) {
+        this(registry, cancelRegistry, defaultUser, PgWireServer.DEFAULT_COPY_BUFFER_LIMIT_BYTES);
+    }
+
+    public PgWireHandler(DatabaseRegistry registry, CancelRegistry cancelRegistry, String defaultUser,
+                         long copyBufferLimitBytes) {
         this.registry = registry;
         this.cancelRegistry = cancelRegistry;
         this.defaultUser = defaultUser == null || defaultUser.isEmpty() ? "memgres" : defaultUser;
+        this.copyBufferLimitBytes = copyBufferLimitBytes > 0
+                ? copyBufferLimitBytes : PgWireServer.DEFAULT_COPY_BUFFER_LIMIT_BYTES;
         // database/session/copyHandler/describeHelper are initialized in handleStartup
         // when we know which database the client wants to connect to.
         // For safety, set defaults to the default database (handles edge cases).
@@ -153,7 +163,7 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
         this.session = new Session(database);
         this.session.setDatabaseName(databaseName);
         this.session.setDatabaseRegistry(registry);
-        this.copyHandler = new PgWireCopyHandler(session, this);
+        this.copyHandler = new PgWireCopyHandler(session, this, copyBufferLimitBytes);
         this.describeHelper = new PgWireDescribeHelper(session, database);
     }
 
@@ -420,7 +430,7 @@ public class PgWireHandler extends SimpleChannelInboundHandler<PgWireMessage> {
                 this.session = new Session(database);
                 this.session.setDatabaseName(this.databaseName);
                 this.session.setDatabaseRegistry(registry);
-                this.copyHandler = new PgWireCopyHandler(session, this);
+                this.copyHandler = new PgWireCopyHandler(session, this, copyBufferLimitBytes);
                 this.describeHelper = new PgWireDescribeHelper(session, database);
             }
 

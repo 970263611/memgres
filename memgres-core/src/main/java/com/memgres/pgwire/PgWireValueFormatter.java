@@ -15,7 +15,7 @@ import org.slf4j.LoggerFactory;
  * Value formatting for text-mode PgWire transmission,
  * plus RowDescription metadata helpers.
  */
-class PgWireValueFormatter {
+public class PgWireValueFormatter {
 
 
     private static final Logger LOG = LoggerFactory.getLogger(PgWireValueFormatter.class);
@@ -28,6 +28,15 @@ class PgWireValueFormatter {
         } catch (NumberFormatException e) {
             return 1;
         }
+    }
+
+    /**
+     * Public bridge for the durability layer: render a stored value in PostgreSQL's text output
+     * form. The result is what {@code TypeCoercion.coerceForStorage} reads back when a snapshot
+     * is written to disk and loaded again.
+     */
+    public static String formatForStorage(Object val) {
+        return formatValue(val, null);
     }
 
     /** Format a value for text-mode PgWire transmission, respecting GUC settings. */

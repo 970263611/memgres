@@ -24,7 +24,7 @@ class SystemPropertyTest {
     void shouldSetSystemProperty() {
         String url = System.getProperty("memgres.test.url");
         assertNotNull(url);
-        assertTrue(url.startsWith("jdbc:postgresql://localhost:"));
+        assertTrue(url.startsWith("jdbc:postgresql://127.0.0.1:"));
         assertTrue(url.contains("memgres"));
     }
 

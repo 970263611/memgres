@@ -297,13 +297,43 @@ Supported database management commands:
 | `ALTER DATABASE name SET ...` | Accepted (no-op) |
 | `ALTER DATABASE name OWNER TO ...` | Accepted (no-op) |
 
+## Disk Persistence (磁盘持久化)
+
+默认纯内存。给 `dataDir` 后启用「检查点 + 写前日志（WAL）」：
+
+```java
+try (Memgres db = Memgres.builder()
+        .port(0)
+        .dataDir("/var/lib/memgres")   // null/空 = 纯内存
+        .walSync(true)                 // 默认 true：每次提交 fsync 后才返回
+        .walCheckpointBytes(32 << 20)  // WAL 超过该字节数触发检查点，默认 32MB
+        .build().start()) {
+    // 启动时先回放 ckpt + WAL，恢复完成后才开始监听端口
+}
+```
+
+落盘内容与语义：
+
+- 默认数据库使用目录根下的 `pgcache.wal`、`pgcache.ckpt`、`pgcache.ckpt.prev`、`pgcache.lock`；运行时 `CREATE DATABASE` / 启动包自动创建的其它数据库各自拥有 `databases/d<hex 编码库名>/` 子目录，`DROP DATABASE` 删除其目录，`ALTER DATABASE ... RENAME` 随库移动目录（有未解析 prepared 事务时改名被拒绝）。`databases/` 下的目录名按严格 UTF-8 解码，不认识的条目（非法十六进制、非法 UTF-8、普通文件）被忽略，不会凭空多出数据库。
+- 同一目录同时只允许一个存活实例打开，进程被 `kill -9` 后锁由操作系统自动释放。
+- 每条记录包含：DDL 原文（连同执行时的 `search_path`，用 `SET search_path` / `RESET` 包裹重放）、行级变更或整表镜像、物化视图的缓存行与 `populated` 标志、序列计数器、大对象、`PREPARE TRANSACTION` 记录。
+- 行变更：纯 DML 事务只写受影响行的增删（单行 `UPDATE` 不再重写整表），包含 DDL 或非行 undo 的事务才写受影响表的整表镜像；`COPY FROM` 写整表镜像。行值沿用 `COPY` 文本格式，回读走 `TypeCoercion.coerceForStorage`。
+- `COMMIT`、`COMMIT PREPARED`、自动提交语句在返回客户端之前完成 `write` + `fsync`，抓取与追加在同一把锁内且发生在事务改动对其他会话可见之前，因此 WAL 顺序等于提交顺序。
+- `nextval` / `setval` / `RESTART` 一改变计数器就立即落盘（不等事务结束），所以事务还没结束进程就被 kill，已发出的序列值也不会在重启后重发；`nextval` 永不回滚。
+- 崩溃恢复：WAL 帧与检查点的 CRC32 均覆盖「头部 + 载荷」，帧头或检查点头部（含 LSN）被翻转会按损坏处理，不会因错误 LSN 静默跳过后续帧或重复应用。当前检查点损坏时自动退回 `pgcache.ckpt.prev` + 保留的 WAL 帧（保留范围从上一代检查点的 LSN 之后开始）；两个检查点都不可用（损坏或缺失）且 WAL 不是从 LSN 1 开始时启动报错并释放目录锁，避免从空库重新占用旧帧的 LSN 空间。WAL 中段损坏（CRC/长度不符）会跳过损坏区域、向后扫描到下一个完整帧继续重放，只有损坏的提交丢失，其后的已提交事务保留；无后续完整帧的残尾丢弃。存在检查点但 `pgcache.wal` 文件丢失时启动报错，不静默退化为只剩检查点的旧状态。
+- `PREPARE TRANSACTION` 在准备时即落盘（GID、属主、库名、DDL 与行变更增量）；其整表镜像只包含该事务实际改动的表、物化视图只包含该事务语句涉及的对象，避免 `COMMIT PREPARED` 时用旧快照覆盖 PREPARE 之后其它事务的提交。崩溃重启后 `pg_prepared_xacts` 仍能看到该事务，`COMMIT PREPARED` 应用其变更并留下解析记录，`ROLLBACK PREPARED` 只留解析记录。
+- 检查点由离线 `Database` 重放磁盘上的 ckpt + WAL 生成，不读取在线实例，避免并发写撕裂；写临时文件 + fsync + 原子 rename，把上一代检查点保留为 `.prev`，再按上一代检查点的 LSN 裁掉更早的 WAL 帧，中途任何时刻崩溃都能恢复。
+- DDL 历史压缩：检查点保存的 DDL 历史会剔除「对象已不存在且不再被任何保留语句引用」的语句（`CREATE`/`ALTER`/`COMMENT`/`DROP` 配对），创建/删除临时对象的噪声不会无限累积；仍然存在的对象其 DDL 仍以文本重放，没有二进制 schema 快照。
+- 磁盘写失败：WAL 帧、检查点与 WAL 重写均循环写满缓冲区（`writeFully`），`FileChannel.write` 的短写或零进展IOException 会直接进入失败状态，绝不把半帧当成已确认提交；失败后数据库转为只读——读语句与 `ROLLBACK` 仍可用，写语句在解析后、执行前被拒（SQLSTATE `58030`）。失败前内存中已提交但未落盘的部分不回滚，重启后以磁盘上已确认的内容为准；`close()` 在失败状态下不再写检查点。
+- `ROLLBACK TO SAVEPOINT` / PL/pgSQL 异常块里回滚掉的 DDL 不会进入重放列表；`DO`、存储过程、函数、触发器内执行的 DDL 按语句文本单独记录并重放。系统目录、临时表、在线会话、MVCC 行元数据不落盘（重启后统一重置）。
+
 ## Known Limitations
 
 Memgres is designed for testing, not production. The following PostgreSQL features are **not supported**:
 
 | Category | Details |
 |----------|---------|
-| **Persistence** | Fully in-memory. All data is lost on shutdown (by design). |
+| **Persistence** | In-memory by default; optional WAL + checkpoint disk persistence via `dataDir` (see Disk Persistence). |
 | **Index types** | Only btree indexes. No GiST, GIN, BRIN, SP-GiST, or hash indexes. |
 | **Extensions** | `CREATE EXTENSION` enables built-in support for **uuid-ossp**, **pgcrypto**, **pg_trgm**, **fuzzystrmatch**, and **unaccent**. C-based extensions (PostGIS, etc.) are not available. |
 | **COPY PROGRAM** | `COPY TO/FROM PROGRAM` (external command execution) is not supported. Use `COPY TO/FROM` with files or stdin/stdout instead. |

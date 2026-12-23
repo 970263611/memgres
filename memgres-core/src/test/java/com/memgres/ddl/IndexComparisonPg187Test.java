@@ -9,105 +9,134 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Runs index-related SQL from pg18_sample_sql_6 against both real PG 18 and Memgres,
- * comparing results. When PG 18 is unavailable, tests run Memgres-only with expected values.
+ * 索引能力回归：答案全部对照真实 PostgreSQL 18.7。
  *
- * Covers: basic indexes, partial/expression indexes, GIN/GiST, EXCLUDE constraints,
- * operator classes, catalog introspection, numeric edge cases, and stress patterns.
+ * <p>覆盖基础索引、部分/表达式索引、GIN/GiST、EXCLUDE 约束、操作符类、目录自省、数值边界
+ * 与并发建索引。整类不需要外部 PostgreSQL，也不需要事先手工起一个 memgres：引擎在
+ * {@link #setUp()} 里由本类自己启动并关闭。</p>
+ *
+ * <p><b>期望值来源。</b>{@link #PG187} 是 2026-12-10 在
+ * {@code jdbc:postgresql://127.0.0.1:5432/postgres}（{@code PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5)}，
+ * 角色 {@code postgres}）上把本类同一批 SQL 逐条真实执行后采集的结果，键是断言的上下文，
+ * 值是该断言在 PG 上的答案，三种类型前缀：</p>
+ * <ul>
+ *   <li>{@code Q} —— 单值查询结果；</li>
+ *   <li>{@code C} —— 单列结果集，按值排序后用 {@code \n} 连接；</li>
+ *   <li>{@code E} —— 语句在 PG 上的成败，{@code ERR} 表示 PG 拒绝执行。</li>
+ * </ul>
+ *
+ * <p><b>为什么写死而不是每次都连库比。</b>连库比的用例在没有 pg 的机器上只能 skip，skip 等于
+ * 没有断言；把 18.7 的答案固化在类里，任何机器上都能跑出同一个结论，且"引擎与 18.7 的差距"
+ * 直接变成一条可复现的失败信息。采集时 PG 侧已确认全部通过，所以这里每个期望值同时也是
+ * 18.7 的真实行为。</p>
+ *
+ * <p><b>换 PG 版本时：</b>用新版本重跑同类 SQL，替换 {@link #PG187} 的值并同步改类名后缀与
+ * {@link #PG_VERSION}。</p>
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class IndexComparisonTest {
+class IndexComparisonPg187Test {
 
-    static final String PG_URL = "jdbc:postgresql://127.0.0.1:5432/memgrestest?preferQueryMode=simple";
-    static final String PG_USER = "memgres";
-    static final String PG_PASS = "memgres";
+    /** 采集期望值时真实 PostgreSQL 的版本；改快照必须同步改这里。 */
+    static final String PG_VERSION = "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5)";
 
-    static Memgres memgres;
+    /** PG 18.7 的真实答案，键为「类型前缀 + 断言上下文」。 */
+    private static final Map<String, String> PG187 = snapshot("""
+Q	1600 row count	3
+E	1600 unique violation	ERR
+Q	1600 non-unique dup count	3
+Q	1610 partial unique allows soft-deleted dup	2
+E	1610 partial unique violation	ERR
+Q	1610 multiple deleted duplicates allowed	3
+Q	1620 expression index row count	2
+Q	1620 expression index query	2
+Q	1620 jsonb expression index query	1
+E	1630 volatile function rejected	ERR
+E	1630 stable function rejected	ERR
+E	1640 numeric precision unique violation	ERR
+Q	1640 null distinctness	3
+Q	1640 NaN retrieval	NaN
+Q	1640 Infinity retrieval	Infinity
+Q	1650 jsonb @> query	1
+Q	1650 array overlap query	1
+Q	1650 tsvector match query	1
+E	1660 exclude constraint violation	ERR
+Q	1660 different room allowed	2
+Q	1660 non-overlapping allowed	3
+C	1670 LIKE with pattern_ops	abc\\nabcd
+Q	1670 exact match with pattern_ops index	xyz
+C	1680 pg_indexes introspection	idx_i
+C	1680 recreated index in catalog	idx_i2
+Q	1690 mixed type index row count	3
+Q	1690 multi-column query	2
+Q	1690 null in multi-column index	1
+E	1700 duplicate index name rejected	ERR
+E	1700 nonexistent column rejected	ERR
+E	1700 nonexistent table rejected	ERR
+E	1700 unique after update	ERR
+E	1700 unique after delete+reinsert	ERR
+Q	1710 btree range query	2
+Q	1710 hash equality query	1
+Q	1710 gin jsonb containment	1
+Q	1710 gist range overlap query	1
+Q	1710 brin index creation and query	2
+Q	1720 concurrent index usable	1
+E	1720 concurrent unique index enforced	ERR
+Q	1720 reindex table	2
+Q	1720 reindex index	1
+""");
+
+    static Memgres cache;
     static Connection mgConn;
-    static Connection pgConn;
-    static boolean pgAvailable;
 
     @BeforeAll
     static void setUp() throws Exception {
-        memgres = Memgres.builder().port(0).build().start();
-        mgConn = DriverManager.getConnection(memgres.getJdbcUrl(), memgres.getUser(), "");
+        // cache 引擎在本类内部启动，端口交给系统分配：不依赖任何手工启动的进程。
+        cache = Memgres.builder().port(0).build().start();
+        mgConn = DriverManager.getConnection(cache.getJdbcUrl(), cache.getUser(), "");
         mgConn.setAutoCommit(true);
-
-        try {
-            pgConn = DriverManager.getConnection(PG_URL, PG_USER, PG_PASS);
-            pgConn.setAutoCommit(true);
-            pgAvailable = true;
-        } catch (Exception e) {
-            pgAvailable = false;
-        }
-
-        // Clean PG state if available; if cleanup fails, fall back to Memgres-only
-        if (pgAvailable) {
-            try {
-                cleanPg();
-            } catch (Exception e) {
-                pgAvailable = false;
-                pgConn.close();
-                pgConn = null;
-            }
-        }
     }
 
     @AfterAll
     static void tearDown() throws Exception {
-        if (pgConn != null) pgConn.close();
         if (mgConn != null) mgConn.close();
-        if (memgres != null) memgres.close();
+        if (cache != null) cache.close();
     }
 
-    static void cleanPg() throws SQLException {
-        // Drop leftover publications first — FOR ALL TABLES publications cause
-        // replica identity errors on tables without a primary key.
-        try (Statement s = pgConn.createStatement();
-             ResultSet rs = s.executeQuery(
-                     "SELECT pubname FROM pg_publication WHERE pubname NOT LIKE 'pg_%'")) {
-            while (rs.next()) {
-                try { execPg("DROP PUBLICATION IF EXISTS " + rs.getString(1)); } catch (SQLException ignored) {}
-            }
+    // === 快照 ================================================================
+
+    /** 把「类型 \t 上下文 \t 值」三列的表解析成 Map，键为「类型:上下文」。 */
+    private static Map<String, String> snapshot(String table) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String line : table.split("\n")) {
+            if (line.isBlank()) continue;
+            String[] parts = line.split("\t", 3);
+            assertTrue(parts.length == 3, "快照行必须是三列: " + line);
+            values.put(parts[0] + ":" + parts[1], parts[2]);
         }
-        String[] tables = {"t_basic", "users", "expr_test", "bad_idx", "num_test",
-                "docs", "bookings", "texts", "introspect", "mix_idx",
-                "idx_cap_btree", "idx_cap_hash", "idx_cap_gin", "idx_cap_gist",
-                "idx_cap_brin", "conc_test", "reindex_test"};
-        for (String t : tables) {
-            execPg("DROP TABLE IF EXISTS " + t + " CASCADE");
-        }
-        try { execPg("DROP EXTENSION IF EXISTS btree_gist CASCADE"); } catch (SQLException ignored) {}
+        return Collections.unmodifiableMap(values);
     }
 
-    // === Helpers =============================================================
+    private static String expected(String kind, String context) {
+        String v = PG187.get(kind + ":" + context);
+        if (v == null) {
+            throw new AssertionError("PG18.7 快照里没有这个断言的期望值: " + kind + " / " + context);
+        }
+        return v;
+    }
 
-    static void execMg(String sql) throws SQLException {
+    // === 引擎侧执行 ==========================================================
+
+    static void exec(String sql) throws SQLException {
         try (Statement s = mgConn.createStatement()) { s.execute(sql); }
     }
 
-    static void execPg(String sql) throws SQLException {
-        try (Statement s = pgConn.createStatement()) { s.execute(sql); }
-    }
-
-    static void execBoth(String sql) throws SQLException {
-        if (pgAvailable) execPg(sql);
-        execMg(sql);
-    }
-
-    static String queryOneMg(String sql) throws SQLException {
+    static String queryOne(String sql) throws SQLException {
         try (Statement s = mgConn.createStatement(); ResultSet rs = s.executeQuery(sql)) {
             return rs.next() ? rs.getString(1) : null;
         }
     }
 
-    static String queryOnePg(String sql) throws SQLException {
-        try (Statement s = pgConn.createStatement(); ResultSet rs = s.executeQuery(sql)) {
-            return rs.next() ? rs.getString(1) : null;
-        }
-    }
-
-    static List<String> queryColumnMg(String sql) throws SQLException {
+    static List<String> queryColumn(String sql) throws SQLException {
         List<String> result = new ArrayList<>();
         try (Statement s = mgConn.createStatement(); ResultSet rs = s.executeQuery(sql)) {
             while (rs.next()) result.add(rs.getString(1));
@@ -115,49 +144,35 @@ class IndexComparisonTest {
         return result;
     }
 
-    static List<String> queryColumnPg(String sql) throws SQLException {
-        List<String> result = new ArrayList<>();
-        try (Statement s = pgConn.createStatement(); ResultSet rs = s.executeQuery(sql)) {
-            while (rs.next()) result.add(rs.getString(1));
-        }
-        return result;
-    }
+    // === 与 PG 18.7 比对 ======================================================
 
-    /** Run query on both, assert same single result. */
+    /** 单值查询：与 PG 18.7 的答案比对。 */
     void assertQuerySame(String sql, String context) throws SQLException {
-        String mg = queryOneMg(sql);
-        if (pgAvailable) {
-            String pg = queryOnePg(sql);
-            assertEquals(pg, mg, context + ", PG vs Memgres differ for: " + sql);
-        }
+        assertEquals(expected("Q", context), queryOne(sql), context + " 与 PG 18.7 不一致: " + sql);
     }
 
-    /** Run query on both, assert same column result (sorted). */
+    /** 单列查询：排序后与 PG 18.7 的答案比对。 */
     void assertColumnSame(String sql, String context) throws SQLException {
-        List<String> mg = queryColumnMg(sql);
-        if (pgAvailable) {
-            List<String> pg = queryColumnPg(sql);
-            Collections.sort(pg);
-            Collections.sort(mg);
-            assertEquals(pg, mg, context + ", PG vs Memgres differ for: " + sql);
-        }
+        List<String> actual = queryColumn(sql);
+        List<String> expect = new ArrayList<>(Arrays.asList(
+                expected("C", context).replace("\\n", "\n").split("\n", -1)));
+        Collections.sort(expect);
+        Collections.sort(actual);
+        assertEquals(expect, actual, context + " 与 PG 18.7 不一致: " + sql);
     }
 
-    /** Assert SQL throws an error on Memgres (and on PG if available). */
+    /** 语句必须报错，且 PG 18.7 也报错。 */
     void assertErrorBoth(String sql, String context) {
-        assertThrows(SQLException.class, () -> execMg(sql), context + " (expected error on Memgres): " + sql);
-        if (pgAvailable) {
-            assertThrows(SQLException.class, () -> execPg(sql), context + " (expected error on PG): " + sql);
-        }
+        assertEquals("ERR", expected("E", context), context + "：PG 18.7 并不拒绝这条语句");
+        assertThrows(SQLException.class, () -> exec(sql), context + "：引擎未报错 " + sql);
     }
 
-    /** Assert SQL succeeds on Memgres (and on PG if available). */
+    /** 语句必须成功，且 PG 18.7 也成功。 */
     void assertSuccessBoth(String sql, String context) {
-        assertDoesNotThrow(() -> execMg(sql), context + " (unexpected error on Memgres): " + sql);
-        if (pgAvailable) {
-            assertDoesNotThrow(() -> execPg(sql), context + " (unexpected error on PG): " + sql);
-        }
+        assertEquals("OK", expected("E", context), context + "：PG 18.7 拒绝这条语句");
+        assertDoesNotThrow(() -> exec(sql), context + "：引擎报错 " + sql);
     }
+
 
     // ═══════════════════════════════════════════════════════════════════════
     // 1600: Index Basics and Uniqueness
@@ -165,11 +180,11 @@ class IndexComparisonTest {
 
     @Test @Order(1)
     void t1600_basicIndexCreation() throws SQLException {
-        execBoth("CREATE TABLE t_basic (id int, val int, extra text)");
-        execBoth("INSERT INTO t_basic VALUES (1,10,'a'),(2,10,'b'),(3,NULL,'c')");
-        execBoth("CREATE UNIQUE INDEX idx_basic_unique ON t_basic(id)");
-        execBoth("CREATE INDEX idx_basic_val ON t_basic(val)");
-        execBoth("CREATE INDEX idx_basic_include ON t_basic(val) INCLUDE (extra)");
+        exec("CREATE TABLE t_basic (id int, val int, extra text)");
+        exec("INSERT INTO t_basic VALUES (1,10,'a'),(2,10,'b'),(3,NULL,'c')");
+        exec("CREATE UNIQUE INDEX idx_basic_unique ON t_basic(id)");
+        exec("CREATE INDEX idx_basic_val ON t_basic(val)");
+        exec("CREATE INDEX idx_basic_include ON t_basic(val) INCLUDE (extra)");
         assertQuerySame("SELECT COUNT(*) FROM t_basic", "1600 row count");
     }
 
@@ -182,7 +197,7 @@ class IndexComparisonTest {
     @Test @Order(3)
     void t1600_nonUniqueIndexAllowsDuplicates() throws SQLException {
         // val=10 already exists twice, inserting another should succeed
-        execBoth("INSERT INTO t_basic VALUES (4, 10, 'd')");
+        exec("INSERT INTO t_basic VALUES (4, 10, 'd')");
         assertQuerySame("SELECT COUNT(*) FROM t_basic WHERE val = 10", "1600 non-unique dup count");
     }
 
@@ -192,11 +207,11 @@ class IndexComparisonTest {
 
     @Test @Order(10)
     void t1610_partialUniqueIndex() throws SQLException {
-        execBoth("CREATE TABLE users (id int, email text, deleted_at timestamp)");
-        execBoth("CREATE UNIQUE INDEX idx_users_email_active ON users(lower(email)) WHERE deleted_at IS NULL");
+        exec("CREATE TABLE users (id int, email text, deleted_at timestamp)");
+        exec("CREATE UNIQUE INDEX idx_users_email_active ON users(lower(email)) WHERE deleted_at IS NULL");
         // Two rows with same email: one active, one soft-deleted. Both should be allowed
-        execBoth("INSERT INTO users VALUES (1,'a@test.com',NULL)");
-        execBoth("INSERT INTO users VALUES (2,'a@test.com','2024-01-01')");
+        exec("INSERT INTO users VALUES (1,'a@test.com',NULL)");
+        exec("INSERT INTO users VALUES (2,'a@test.com','2024-01-01')");
         assertQuerySame("SELECT COUNT(*) FROM users", "1610 partial unique allows soft-deleted dup");
     }
 
@@ -209,7 +224,7 @@ class IndexComparisonTest {
     @Test @Order(12)
     void t1610_partialUniqueAllowsMultipleDeleted() throws SQLException {
         // Multiple soft-deleted duplicates are fine
-        execBoth("INSERT INTO users VALUES (4,'a@test.com','2024-02-01')");
+        exec("INSERT INTO users VALUES (4,'a@test.com','2024-02-01')");
         assertQuerySame("SELECT COUNT(*) FROM users", "1610 multiple deleted duplicates allowed");
     }
 
@@ -219,11 +234,11 @@ class IndexComparisonTest {
 
     @Test @Order(20)
     void t1620_expressionIndexCreation() throws SQLException {
-        execBoth("CREATE TABLE expr_test (email text, payload jsonb)");
-        execBoth("CREATE INDEX idx_lower_email ON expr_test(lower(email))");
-        execBoth("CREATE INDEX idx_json_sku ON expr_test((payload->>'sku'))");
-        execBoth("INSERT INTO expr_test VALUES ('Alice@test.com','{\"sku\":\"A1\"}')");
-        execBoth("INSERT INTO expr_test VALUES ('alice@test.com','{\"sku\":\"A2\"}')");
+        exec("CREATE TABLE expr_test (email text, payload jsonb)");
+        exec("CREATE INDEX idx_lower_email ON expr_test(lower(email))");
+        exec("CREATE INDEX idx_json_sku ON expr_test((payload->>'sku'))");
+        exec("INSERT INTO expr_test VALUES ('Alice@test.com','{\"sku\":\"A1\"}')");
+        exec("INSERT INTO expr_test VALUES ('alice@test.com','{\"sku\":\"A2\"}')");
         assertQuerySame("SELECT COUNT(*) FROM expr_test", "1620 expression index row count");
     }
 
@@ -248,7 +263,7 @@ class IndexComparisonTest {
 
     @Test @Order(30)
     void t1630_volatileFunctionRejected() throws SQLException {
-        execBoth("CREATE TABLE bad_idx (id int, created_at timestamp)");
+        exec("CREATE TABLE bad_idx (id int, created_at timestamp)");
         assertErrorBoth("CREATE INDEX idx_bad ON bad_idx((random()))", "1630 volatile function rejected");
     }
 
@@ -266,9 +281,9 @@ class IndexComparisonTest {
 
     @Test @Order(40)
     void t1640_numericPrecisionUniqueness() throws SQLException {
-        execBoth("CREATE TABLE num_test (val numeric, fval double precision)");
-        execBoth("CREATE UNIQUE INDEX idx_num_unique ON num_test(val)");
-        execBoth("INSERT INTO num_test VALUES (2.00, 1.0)");
+        exec("CREATE TABLE num_test (val numeric, fval double precision)");
+        exec("CREATE UNIQUE INDEX idx_num_unique ON num_test(val)");
+        exec("INSERT INTO num_test VALUES (2.00, 1.0)");
         // 2.0 == 2.00 in numeric, should violate unique
         assertErrorBoth("INSERT INTO num_test VALUES (2.0, 2.0)", "1640 numeric precision unique violation");
     }
@@ -276,8 +291,8 @@ class IndexComparisonTest {
     @Test @Order(41)
     void t1640_nullsAreDistinctInUnique() throws SQLException {
         // Multiple NULLs should be allowed in unique index
-        execBoth("INSERT INTO num_test VALUES (NULL, 'NaN')");
-        execBoth("INSERT INTO num_test VALUES (NULL, 'Infinity')");
+        exec("INSERT INTO num_test VALUES (NULL, 'NaN')");
+        exec("INSERT INTO num_test VALUES (NULL, 'Infinity')");
         assertQuerySame("SELECT COUNT(*) FROM num_test", "1640 null distinctness");
     }
 
@@ -297,12 +312,12 @@ class IndexComparisonTest {
 
     @Test @Order(50)
     void t1650_ginIndexCreation() throws SQLException {
-        execBoth("CREATE TABLE docs (id int, payload jsonb, tags text[], doc tsvector)");
-        execBoth("CREATE INDEX idx_json ON docs USING gin(payload)");
-        execBoth("CREATE INDEX idx_tags ON docs USING gin(tags)");
-        execBoth("CREATE INDEX idx_doc ON docs USING gin(doc)");
-        execBoth("INSERT INTO docs VALUES (1,'{\"a\":1}',ARRAY['x','y'],to_tsvector('hello world'))");
-        execBoth("INSERT INTO docs VALUES (2,'{\"b\":2}',ARRAY['y'],to_tsvector('world test'))");
+        exec("CREATE TABLE docs (id int, payload jsonb, tags text[], doc tsvector)");
+        exec("CREATE INDEX idx_json ON docs USING gin(payload)");
+        exec("CREATE INDEX idx_tags ON docs USING gin(tags)");
+        exec("CREATE INDEX idx_doc ON docs USING gin(doc)");
+        exec("INSERT INTO docs VALUES (1,'{\"a\":1}',ARRAY['x','y'],to_tsvector('hello world'))");
+        exec("INSERT INTO docs VALUES (2,'{\"b\":2}',ARRAY['y'],to_tsvector('world test'))");
     }
 
     @Test @Order(51)
@@ -330,10 +345,10 @@ class IndexComparisonTest {
 
     @Test @Order(60)
     void t1660_excludeConstraintCreation() throws SQLException {
-        execBoth("CREATE TABLE bookings (room int, period tsrange)");
-        execBoth("CREATE EXTENSION IF NOT EXISTS btree_gist");
-        execBoth("ALTER TABLE bookings ADD CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, period WITH &&)");
-        execBoth("INSERT INTO bookings VALUES (1, tsrange('2024-01-01','2024-01-02'))");
+        exec("CREATE TABLE bookings (room int, period tsrange)");
+        exec("CREATE EXTENSION IF NOT EXISTS btree_gist");
+        exec("ALTER TABLE bookings ADD CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, period WITH &&)");
+        exec("INSERT INTO bookings VALUES (1, tsrange('2024-01-01','2024-01-02'))");
     }
 
     @Test @Order(61)
@@ -347,14 +362,14 @@ class IndexComparisonTest {
     @Test @Order(62)
     void t1660_excludeAllowsDifferentRoom() throws SQLException {
         // Different room, overlapping time; should succeed
-        execBoth("INSERT INTO bookings VALUES (2, tsrange('2024-01-01','2024-01-03'))");
+        exec("INSERT INTO bookings VALUES (2, tsrange('2024-01-01','2024-01-03'))");
         assertQuerySame("SELECT COUNT(*) FROM bookings", "1660 different room allowed");
     }
 
     @Test @Order(63)
     void t1660_excludeAllowsNonOverlapping() throws SQLException {
         // Same room, non-overlapping time; should succeed
-        execBoth("INSERT INTO bookings VALUES (1, tsrange('2024-01-05','2024-01-06'))");
+        exec("INSERT INTO bookings VALUES (1, tsrange('2024-01-05','2024-01-06'))");
         assertQuerySame("SELECT COUNT(*) FROM bookings", "1660 non-overlapping allowed");
     }
 
@@ -364,9 +379,9 @@ class IndexComparisonTest {
 
     @Test @Order(70)
     void t1670_patternOpsIndex() throws SQLException {
-        execBoth("CREATE TABLE texts (t text)");
-        execBoth("CREATE INDEX idx_text_pattern ON texts(t text_pattern_ops)");
-        execBoth("INSERT INTO texts VALUES ('abc'),('abcd'),('xyz')");
+        exec("CREATE TABLE texts (t text)");
+        exec("CREATE INDEX idx_text_pattern ON texts(t text_pattern_ops)");
+        exec("INSERT INTO texts VALUES ('abc'),('abcd'),('xyz')");
     }
 
     @Test @Order(71)
@@ -389,8 +404,8 @@ class IndexComparisonTest {
 
     @Test @Order(80)
     void t1680_pgIndexesIntrospection() throws SQLException {
-        execBoth("CREATE TABLE introspect (id int)");
-        execBoth("CREATE INDEX idx_i ON introspect(id)");
+        exec("CREATE TABLE introspect (id int)");
+        exec("CREATE INDEX idx_i ON introspect(id)");
         assertColumnSame(
                 "SELECT indexname FROM pg_indexes WHERE tablename='introspect'",
                 "1680 pg_indexes introspection");
@@ -398,10 +413,10 @@ class IndexComparisonTest {
 
     @Test @Order(81)
     void t1680_dropAndRecreateIndex() throws SQLException {
-        execBoth("DROP INDEX idx_i");
-        String mg = queryOneMg("SELECT COUNT(*) FROM pg_indexes WHERE tablename='introspect'");
+        exec("DROP INDEX idx_i");
+        String mg = queryOne("SELECT COUNT(*) FROM pg_indexes WHERE tablename='introspect'");
         assertEquals("0", mg, "1680 index dropped from catalog");
-        execBoth("CREATE INDEX idx_i2 ON introspect(id)");
+        exec("CREATE INDEX idx_i2 ON introspect(id)");
         assertColumnSame(
                 "SELECT indexname FROM pg_indexes WHERE tablename='introspect'",
                 "1680 recreated index in catalog");
@@ -410,7 +425,7 @@ class IndexComparisonTest {
     @Test @Order(82)
     void t1680_pgGetIndexdef() throws SQLException {
         // pg_get_indexdef should return the index definition
-        String mgDef = queryOneMg(
+        String mgDef = queryOne(
                 "SELECT pg_get_indexdef(c.oid) FROM pg_class c " +
                 "JOIN pg_namespace n ON c.relnamespace = n.oid " +
                 "WHERE c.relname = 'idx_i2' AND n.nspname = 'public'");
@@ -425,9 +440,9 @@ class IndexComparisonTest {
 
     @Test @Order(90)
     void t1690_multiColumnMixedTypeIndex() throws SQLException {
-        execBoth("CREATE TABLE mix_idx (a int, b text, c numeric)");
-        execBoth("CREATE INDEX idx_mix ON mix_idx(a,b,c)");
-        execBoth("INSERT INTO mix_idx VALUES (1,'x',1.0),(1,'x',1.00),(2,NULL,NULL)");
+        exec("CREATE TABLE mix_idx (a int, b text, c numeric)");
+        exec("CREATE INDEX idx_mix ON mix_idx(a,b,c)");
+        exec("INSERT INTO mix_idx VALUES (1,'x',1.0),(1,'x',1.00),(2,NULL,NULL)");
         assertQuerySame("SELECT COUNT(*) FROM mix_idx", "1690 mixed type index row count");
     }
 
@@ -452,12 +467,12 @@ class IndexComparisonTest {
     @Test @Order(100)
     void t1700_ifNotExistsIdempotent() throws SQLException {
         // CREATE INDEX IF NOT EXISTS should not error on existing index
-        execBoth("CREATE INDEX IF NOT EXISTS idx_mix ON mix_idx(a,b,c)");
+        exec("CREATE INDEX IF NOT EXISTS idx_mix ON mix_idx(a,b,c)");
     }
 
     @Test @Order(101)
     void t1700_dropIfExistsIdempotent() throws SQLException {
-        execBoth("DROP INDEX IF EXISTS nonexistent_index_xyz");
+        exec("DROP INDEX IF EXISTS nonexistent_index_xyz");
     }
 
     @Test @Order(102)
@@ -483,16 +498,16 @@ class IndexComparisonTest {
     @Test @Order(105)
     void t1700_uniqueIndexCorrectnessAfterUpdates() throws SQLException {
         // After UPDATE, unique constraint should still be enforced correctly
-        execBoth("UPDATE t_basic SET id = 99 WHERE id = 4");
+        exec("UPDATE t_basic SET id = 99 WHERE id = 4");
         assertErrorBoth("INSERT INTO t_basic VALUES (99, 1, 'dup')", "1700 unique after update");
-        execBoth("UPDATE t_basic SET id = 4 WHERE id = 99"); // restore
+        exec("UPDATE t_basic SET id = 4 WHERE id = 99"); // restore
     }
 
     @Test @Order(106)
     void t1700_uniqueIndexCorrectnessAfterDelete() throws SQLException {
-        execBoth("DELETE FROM t_basic WHERE id = 3");
+        exec("DELETE FROM t_basic WHERE id = 3");
         // id=3 is now free, should succeed
-        execBoth("INSERT INTO t_basic VALUES (3, 30, 'reinserted')");
+        exec("INSERT INTO t_basic VALUES (3, 30, 'reinserted')");
         // id=3 taken again, should fail
         assertErrorBoth("INSERT INTO t_basic VALUES (3, 31, 'dup')", "1700 unique after delete+reinsert");
     }
@@ -503,27 +518,27 @@ class IndexComparisonTest {
 
     @Test @Order(110)
     void t1710_btreeIndexDefault() throws SQLException {
-        execBoth("CREATE TABLE idx_cap_btree (id int, val text)");
+        exec("CREATE TABLE idx_cap_btree (id int, val text)");
         // Default is btree
-        execBoth("CREATE INDEX idx_btree_default ON idx_cap_btree(id)");
-        execBoth("CREATE INDEX idx_btree_explicit ON idx_cap_btree USING btree(val)");
-        execBoth("INSERT INTO idx_cap_btree VALUES (1,'a'),(2,'b'),(3,'c')");
+        exec("CREATE INDEX idx_btree_default ON idx_cap_btree(id)");
+        exec("CREATE INDEX idx_btree_explicit ON idx_cap_btree USING btree(val)");
+        exec("INSERT INTO idx_cap_btree VALUES (1,'a'),(2,'b'),(3,'c')");
         assertQuerySame("SELECT COUNT(*) FROM idx_cap_btree WHERE id > 1", "1710 btree range query");
     }
 
     @Test @Order(111)
     void t1710_hashIndex() throws SQLException {
-        execBoth("CREATE TABLE idx_cap_hash (id int, name text)");
-        execBoth("CREATE INDEX idx_hash ON idx_cap_hash USING hash(name)");
-        execBoth("INSERT INTO idx_cap_hash VALUES (1,'alice'),(2,'bob')");
+        exec("CREATE TABLE idx_cap_hash (id int, name text)");
+        exec("CREATE INDEX idx_hash ON idx_cap_hash USING hash(name)");
+        exec("INSERT INTO idx_cap_hash VALUES (1,'alice'),(2,'bob')");
         assertQuerySame("SELECT id FROM idx_cap_hash WHERE name = 'alice'", "1710 hash equality query");
     }
 
     @Test @Order(112)
     void t1710_ginIndexOnJsonb() throws SQLException {
-        execBoth("CREATE TABLE idx_cap_gin (id int, data jsonb)");
-        execBoth("CREATE INDEX idx_gin_data ON idx_cap_gin USING gin(data)");
-        execBoth("INSERT INTO idx_cap_gin VALUES (1,'{\"key\":\"val\"}'),(2,'{\"other\":1}')");
+        exec("CREATE TABLE idx_cap_gin (id int, data jsonb)");
+        exec("CREATE INDEX idx_gin_data ON idx_cap_gin USING gin(data)");
+        exec("INSERT INTO idx_cap_gin VALUES (1,'{\"key\":\"val\"}'),(2,'{\"other\":1}')");
         assertQuerySame(
                 "SELECT id FROM idx_cap_gin WHERE data @> '{\"key\":\"val\"}'",
                 "1710 gin jsonb containment");
@@ -531,10 +546,10 @@ class IndexComparisonTest {
 
     @Test @Order(113)
     void t1710_gistIndex() throws SQLException {
-        execBoth("CREATE TABLE idx_cap_gist (id int, r tsrange)");
-        execBoth("CREATE INDEX idx_gist_r ON idx_cap_gist USING gist(r)");
-        execBoth("INSERT INTO idx_cap_gist VALUES (1, tsrange('2024-01-01','2024-01-05'))");
-        execBoth("INSERT INTO idx_cap_gist VALUES (2, tsrange('2024-02-01','2024-02-05'))");
+        exec("CREATE TABLE idx_cap_gist (id int, r tsrange)");
+        exec("CREATE INDEX idx_gist_r ON idx_cap_gist USING gist(r)");
+        exec("INSERT INTO idx_cap_gist VALUES (1, tsrange('2024-01-01','2024-01-05'))");
+        exec("INSERT INTO idx_cap_gist VALUES (2, tsrange('2024-02-01','2024-02-05'))");
         assertQuerySame(
                 "SELECT id FROM idx_cap_gist WHERE r && tsrange('2024-01-03','2024-01-10') ORDER BY id",
                 "1710 gist range overlap query");
@@ -543,9 +558,9 @@ class IndexComparisonTest {
     @Test @Order(114)
     void t1710_brinIndex() throws SQLException {
         // BRIN indexes are accepted as DDL (metadata-only in Memgres, functional in PG)
-        execBoth("CREATE TABLE idx_cap_brin (id int, ts timestamp)");
-        execBoth("CREATE INDEX idx_brin_ts ON idx_cap_brin USING brin(ts)");
-        execBoth("INSERT INTO idx_cap_brin VALUES (1, '2024-01-01'),(2, '2024-06-01')");
+        exec("CREATE TABLE idx_cap_brin (id int, ts timestamp)");
+        exec("CREATE INDEX idx_brin_ts ON idx_cap_brin USING brin(ts)");
+        exec("INSERT INTO idx_cap_brin VALUES (1, '2024-01-01'),(2, '2024-06-01')");
         assertQuerySame("SELECT COUNT(*) FROM idx_cap_brin", "1710 brin index creation and query");
     }
 
@@ -555,15 +570,15 @@ class IndexComparisonTest {
 
     @Test @Order(120)
     void t1720_createIndexConcurrently() throws SQLException {
-        execBoth("CREATE TABLE conc_test (id int, val text)");
-        execBoth("INSERT INTO conc_test VALUES (1,'a'),(2,'b'),(3,'c')");
-        execBoth("CREATE INDEX CONCURRENTLY idx_conc ON conc_test(id)");
+        exec("CREATE TABLE conc_test (id int, val text)");
+        exec("INSERT INTO conc_test VALUES (1,'a'),(2,'b'),(3,'c')");
+        exec("CREATE INDEX CONCURRENTLY idx_conc ON conc_test(id)");
         assertQuerySame("SELECT COUNT(*) FROM conc_test WHERE id = 2", "1720 concurrent index usable");
     }
 
     @Test @Order(121)
     void t1720_createUniqueIndexConcurrently() throws SQLException {
-        execBoth("CREATE UNIQUE INDEX CONCURRENTLY idx_conc_unique ON conc_test(val)");
+        exec("CREATE UNIQUE INDEX CONCURRENTLY idx_conc_unique ON conc_test(val)");
         assertErrorBoth(
                 "INSERT INTO conc_test VALUES (4,'a')",
                 "1720 concurrent unique index enforced");
@@ -571,23 +586,23 @@ class IndexComparisonTest {
 
     @Test @Order(122)
     void t1720_reindexTable() throws SQLException {
-        execBoth("CREATE TABLE reindex_test (id int PRIMARY KEY, val text)");
-        execBoth("INSERT INTO reindex_test VALUES (1,'a'),(2,'b')");
-        execBoth("REINDEX TABLE reindex_test");
+        exec("CREATE TABLE reindex_test (id int PRIMARY KEY, val text)");
+        exec("INSERT INTO reindex_test VALUES (1,'a'),(2,'b')");
+        exec("REINDEX TABLE reindex_test");
         // Table should still work after reindex
         assertQuerySame("SELECT COUNT(*) FROM reindex_test", "1720 reindex table");
     }
 
     @Test @Order(123)
     void t1720_reindexIndex() throws SQLException {
-        execBoth("REINDEX INDEX reindex_test_pkey");
+        exec("REINDEX INDEX reindex_test_pkey");
         assertQuerySame("SELECT id FROM reindex_test WHERE id = 1", "1720 reindex index");
     }
 
     @Test @Order(124)
     void t1720_dropIndexConcurrently() throws SQLException {
-        execBoth("DROP INDEX CONCURRENTLY idx_conc");
-        String mg = queryOneMg("SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'idx_conc'");
+        exec("DROP INDEX CONCURRENTLY idx_conc");
+        String mg = queryOne("SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'idx_conc'");
         assertEquals("0", mg, "1720 concurrent drop removed index");
     }
 }

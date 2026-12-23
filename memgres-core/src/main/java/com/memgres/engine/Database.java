@@ -293,6 +293,38 @@ public class Database {
     private final NotificationManager notificationManager = new NotificationManager();
     private final LargeObjectStore largeObjectStore = new LargeObjectStore();
     private DatabaseRegistry databaseRegistry;
+    /**
+     * Disk persistence attached to this database, or null when the engine runs purely in memory.
+     * Set by {@code Memgres.start()} before any client can connect and cleared by close().
+     */
+    private volatile Persistence persistence;
+
+    /** The durability layer bound to this database, or null when persistence is off. */
+    public Persistence getPersistence() { return persistence; }
+
+    /** Bind the durability layer. Recovery has already completed when this is called. */
+    public void setPersistence(Persistence persistence) { this.persistence = persistence; }
+
+    /**
+     * True when a sequence counter or a large object changed since it was last written to the
+     * write-ahead log. Those move without leaving a row undo entry (nextval in a SELECT, lo_put),
+     * so the autocommit path asks this to decide whether a sequence-only record is due.
+     */
+    public boolean hasDirtyVolatileState() {
+        if (largeObjectStore.isDirty()) return true;
+        for (Sequence seq : sequences.values()) {
+            if (seq.isDirty()) return true;
+        }
+        return false;
+    }
+
+    /** Clear the dirty marks once their state has been written to the log. */
+    public void clearDirtyVolatileState() {
+        largeObjectStore.clearDirty();
+        for (Sequence seq : sequences.values()) {
+            seq.clearDirty();
+        }
+    }
 
     // Transaction commit counter for pg_stat_database
     private final AtomicLong xactCommitCount = new AtomicLong(0);
@@ -743,15 +775,24 @@ public class Database {
         public final String owner;
         public final String database;
         public final List<Session.UndoEntry> undoLog;
+        /** SQL texts the transaction ran, kept until COMMIT PREPARED so its DDL is durable too. */
+        public final List<Session.SqlRecord> sqlLog;
         /** Keeps the uncommitted writes visible as such to every concurrent reader. */
         public final Session holder;
         public final Map<String, Set<Object[]>> uncommittedInserts;
         public final Map<String, Map<Object[], Object[]>> uncommittedUpdates;
         public final Map<String, List<Object[]>> uncommittedDeletes;
+        /**
+         * Set when this prepared transaction was recovered from disk after a crash: its effect
+         * (DDL + row changes) was never applied to this in-memory database and is applied when
+         * COMMIT PREPARED names it. Opaque to the engine; owned by the durability layer.
+         */
+        public Object recoveredImage;
 
         public PreparedTransaction(String gid, long transactionId, java.time.OffsetDateTime prepared,
                                    String owner, String database,
-                                   List<Session.UndoEntry> undoLog, Session holder,
+                                   List<Session.UndoEntry> undoLog, List<Session.SqlRecord> sqlLog,
+                                   Session holder,
                                    Map<String, Set<Object[]>> uncommittedInserts,
                                    Map<String, Map<Object[], Object[]>> uncommittedUpdates,
                                    Map<String, List<Object[]>> uncommittedDeletes) {
@@ -761,6 +802,7 @@ public class Database {
             this.owner = owner;
             this.database = database;
             this.undoLog = undoLog;
+            this.sqlLog = sqlLog;
             this.holder = holder;
             this.uncommittedInserts = uncommittedInserts;
             this.uncommittedUpdates = uncommittedUpdates;
@@ -2644,7 +2686,19 @@ public class Database {
 
     public void addSequence(Sequence sequence) {
         sequences.put(seqKey(sequence.getSchemaName(), sequence.getName()), sequence);
+        sequence.setOwner(this);
         markUncommittedObject(sequence, CURRENT_VIEWER.get());
+    }
+
+    /**
+     * Called by {@link Sequence} the moment a counter advances (nextval, setval, RESTART). The
+     * new value is written to the WAL immediately rather than at commit/rollback: a process
+     * killed in the middle of a transaction that already called nextval must not hand the same
+     * value out again after recovery. No-op in in-memory mode.
+     */
+    public void persistSequenceChange() {
+        Persistence p = persistence;
+        if (p != null) p.persistVolatile();
     }
 
     /** The sequence of this name in this schema, and in no other. */

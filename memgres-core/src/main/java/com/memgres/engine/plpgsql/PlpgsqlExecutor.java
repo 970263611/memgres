@@ -55,6 +55,17 @@ public class PlpgsqlExecutor {
      */
     private boolean triggerRowRewritten;
 
+    /**
+     * Run a statement from a routine body. The statement text is offered to the session's
+     * durability log first: DDL executed inside a DO block, procedure, function or trigger is
+     * invisible to the session's top-level SQL log, and without recording it a committed schema
+     * change would be gone after a restart. Non-DDL statements are ignored by the recorder.
+     */
+    private QueryResult executeNested(String sql) {
+        if (session != null) session.recordNestedSql(sql);
+        return astExecutor.execute(sql);
+    }
+
     // Control flow signals
     private static class ReturnSignal extends RuntimeException {
         final Object value;
@@ -430,7 +441,7 @@ public class PlpgsqlExecutor {
                 if (argIdx < args.size()) {
                     val = args.get(argIdx++);
                 } else if (p.defaultExpr() != null) {
-                    QueryResult defaultResult = astExecutor.execute("SELECT " + p.defaultExpr());
+                    QueryResult defaultResult = executeNested("SELECT " + p.defaultExpr());
                     val = (!defaultResult.getRows().isEmpty() && defaultResult.getRows().get(0).length > 0)
                             ? defaultResult.getRows().get(0)[0] : null;
                 } else {
@@ -796,7 +807,7 @@ public class PlpgsqlExecutor {
                     val = new RawSql(arrSb.toString());
                 }
             } else if (p.defaultExpr() != null) {
-                QueryResult defaultResult = astExecutor.execute("SELECT " + p.defaultExpr());
+                QueryResult defaultResult = executeNested("SELECT " + p.defaultExpr());
                 val = (!defaultResult.getRows().isEmpty() && defaultResult.getRows().get(0).length > 0)
                         ? defaultResult.getRows().get(0)[0] : null;
             } else {
@@ -822,7 +833,7 @@ public class PlpgsqlExecutor {
         List<String> stmts = splitSqlBody(substituted);
         QueryResult result = null;
         for (String sql : stmts) {
-            result = astExecutor.execute(sql);
+            result = executeNested(sql);
         }
 
         if (result == null) return null;
@@ -1921,7 +1932,7 @@ public class PlpgsqlExecutor {
         // parser as SQL and the loop was a syntax error.
         String sql = loopedCursorQuery(stmt.sql(), scope);
         if (sql == null) sql = substituteVariables(stmt.sql(), scope);
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
 
         List<String> varNames = stmt.varNames();
         // A single target that the block declared as a scalar is a list of one scalar, not a
@@ -2061,7 +2072,7 @@ public class PlpgsqlExecutor {
         // Splice USING parameters ($1, $2, ...) into the SQL string
         sql = substituteUsingParams(sql, stmt.usingExprs(), scope);
 
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
 
         List<String> varNames = stmt.varNames();
         // A single target that the block declared as a scalar is a list of one scalar, not a
@@ -2476,7 +2487,7 @@ public class PlpgsqlExecutor {
     @SuppressWarnings("unchecked")
     private void executeReturnQuery(PlpgsqlStatement.ReturnQueryStmt stmt, Scope scope) {
         String sql = substituteVariables(stmt.sql(), scope);
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
         checkQueryShape(result, scope);
         // PG sets FOUND after RETURN QUERY based on whether the query produced rows
         scope.set("found", !result.getRows().isEmpty());
@@ -2497,7 +2508,7 @@ public class PlpgsqlExecutor {
         String sql = String.valueOf(sqlVal);
         // Splice USING parameters ($1, $2, ...) into the SQL string
         sql = substituteUsingParams(sql, stmt.usingExprs(), scope);
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
         checkQueryShape(result, scope);
         // PG sets FOUND after RETURN QUERY EXECUTE based on whether the query produced rows
         scope.set("found", !result.getRows().isEmpty());
@@ -2807,7 +2818,7 @@ public class PlpgsqlExecutor {
 
     private void executePerform(PlpgsqlStatement.PerformStmt stmt, Scope scope) {
         String sql = substituteVariables(stmt.sql(), scope);
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
         scope.set("found", !result.getRows().isEmpty());
     }
 
@@ -2890,7 +2901,7 @@ public class PlpgsqlExecutor {
                 // The frame names the statement that ran, which is the text the expression came
                 // to and not the expression that produced it.
                 ranDynamically = one.trim();
-                result = astExecutor.execute(one);
+                result = executeNested(one);
             }
             if (result == null) return;
             scope.recordRowCount(result.getAffectedRows());
@@ -3043,7 +3054,7 @@ public class PlpgsqlExecutor {
             return;
         }
 
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
         scope.recordRowCount(result.getAffectedRows());
 
         // PG sets FOUND after INSERT/UPDATE/DELETE/MERGE based on whether at least one row
@@ -3084,7 +3095,7 @@ public class PlpgsqlExecutor {
      * In PG, CALL proc(in_val, out_var) binds the OUT result back to out_var.
      */
     private void executeCallInPlpgsql(String originalSql, String substitutedSql, Scope scope) {
-        QueryResult result = astExecutor.execute(substitutedSql);
+        QueryResult result = executeNested(substitutedSql);
         scope.recordRowCount(result.getAffectedRows());
 
         // If the CALL returned a result set (OUT/INOUT params), bind them back to variables
@@ -3839,7 +3850,7 @@ public class PlpgsqlExecutor {
                 throw new MemgresException("cursor \"" + portal + "\" already in use", "42P03");
             }
             sql = substituteVariables(sql, argScope);
-            QueryResult result = astExecutor.execute(sql);
+            QueryResult result = executeNested(sql);
             scope.set(stmt.cursorName(), new CursorState(result, portal, bound));
             // Register the portal with the session so the caller can FETCH from it after the
             // function returns -- that is the whole point of returning a refcursor
@@ -4225,7 +4236,7 @@ public class PlpgsqlExecutor {
         // Substitute variables and evaluate as SQL
         String substituted = substituteVariables(trimmed, scope);
         String sql = "SELECT " + substituted;
-        QueryResult result = astExecutor.execute(sql);
+        QueryResult result = executeNested(sql);
         if (!result.getRows().isEmpty() && result.getRows().get(0).length > 0) {
             return result.getRows().get(0)[0];
         }

@@ -1740,7 +1740,8 @@ class SelectAggregateEvaluator {
                 if (floatInput) {
                     return NumericLimits.checkFloat8Total(dblSum) / count;
                 }
-                BigDecimal result = bdSum.divide(BigDecimal.valueOf(count), 16, RoundingMode.HALF_UP);
+                BigDecimal result = bdSum.divide(BigDecimal.valueOf(count),
+                        divScaleForAvg(bdSum, count), RoundingMode.HALF_UP);
                 return result;
             }
             case "min": {
@@ -2625,6 +2626,71 @@ class SelectAggregateEvaluator {
     /** Rounded to the microsecond, which is as fine as an interval is held. */
     private static double roundedToMicros(double value) {
         return Math.rint(value * 1_000_000.0) / 1_000_000.0;
+    }
+
+    /**
+     * {@code avg(numeric)} 的结果小数位数，逐位复刻 PostgreSQL 的 {@code select_div_scale}。
+     *
+     * <p><b>为什么不能固定 16 位：</b>PG 的 numeric 除法按"有效数字位数"决定 rscale，
+     * 结果小数位数随被除数/除数的权重和各自 dscale 变化，不是一个常数。固定 16 位在
+     * 对拍里表现为：</p>
+     * <ul>
+     *   <li>{@code avg(0.1, 0.2)}：PG 给 {@code 0.15000000000000000000}（20 位），
+     *       固定 16 位给 {@code 0.1500000000000000}；</li>
+     *   <li>{@code avg(numeric(38,10))}：PG 给 10 位，固定 16 位给 16 位；</li>
+     *   <li>{@code avg(bigint)}：PG 给整数，固定 16 位给 {@code xxx.0000000000000000}。</li>
+     * </ul>
+     * <p>值近似相等但 {@code ::text} / BigDecimal 表示不同，报表对账和精确比较都会判不等。</p>
+     *
+     * <p><b>算法（numeric.c）：</b>{@code rscale = 16 - qweight * 4}，其中 4 是 PG numeric
+     * 的每块十进制位数（{@code DEC_DIGITS}），{@code qweight} 是商的 base-10000 权重估计；
+     * 再与两个操作数各自的 dscale 取大、夹在 {@code [0, 1000]} 之间。</p>
+     *
+     * @param sum   被除数（numeric 累加和）
+     * @param count 除数（行数）
+     * @return 结果应保留的小数位数
+     */
+    static int divScaleForAvg(BigDecimal sum, long count) {
+        BigDecimal divisor = BigDecimal.valueOf(count);
+        int qweight = pgWeight(sum) - pgWeight(divisor);
+        // 两个首块相等时无法确定大小关系，PG 一律假定被除数较小，商的权重减一。
+        if (pgFirstBlock(sum) <= pgFirstBlock(divisor)) qweight--;
+        int rscale = 16 - qweight * 4;
+        rscale = Math.max(rscale, sum.scale());
+        rscale = Math.max(rscale, divisor.scale());
+        rscale = Math.max(rscale, 0);
+        rscale = Math.min(rscale, 1000);
+        return rscale;
+    }
+
+    /**
+     * PG numeric 的权重：值的最高块是 {@code 10000^weight}。
+     * 零按 PG 的循环约定取 0。
+     *
+     * @param v 非空 numeric
+     * @return base-10000 权重，可为负
+     */
+    private static int pgWeight(BigDecimal v) {
+        if (v.signum() == 0) return 0;
+        int intDigits = v.precision() - v.scale();      // 整数部分的十进制位数
+        return Math.floorDiv(intDigits - 1, 4);
+    }
+
+    /**
+     * PG numeric 的最高块值（1..9999），即 {@code floor(|v| / 10000^weight)}。
+     * 用于 {@code select_div_scale} 判断两个首块的大小关系。
+     *
+     * @param v 非空 numeric
+     * @return 最高块值，零返回 0
+     */
+    private static int pgFirstBlock(BigDecimal v) {
+        if (v.signum() == 0) return 0;
+        BigDecimal abs = v.abs();
+        int weight = pgWeight(v);
+        BigDecimal block = weight >= 0
+                ? abs.divide(BigDecimal.valueOf(10000).pow(weight), 0, RoundingMode.DOWN)
+                : abs.multiply(BigDecimal.valueOf(10000).pow(-weight)).setScale(0, RoundingMode.DOWN);
+        return block.intValue();
     }
 
     private void requireAggregatableNumeric(String fname, Expression arg, List<RowContext> group) {

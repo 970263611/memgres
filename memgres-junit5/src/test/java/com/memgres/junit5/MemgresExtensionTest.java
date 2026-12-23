@@ -56,7 +56,7 @@ class MemgresExtensionTest {
     @Test
     void shouldProvideJdbcUrl() {
         String url = db.getJdbcUrl();
-        assertTrue(url.startsWith("jdbc:postgresql://localhost:"));
+        assertTrue(url.startsWith("jdbc:postgresql://127.0.0.1:"));
         assertFalse(url.contains("preferQueryMode"));
     }
 

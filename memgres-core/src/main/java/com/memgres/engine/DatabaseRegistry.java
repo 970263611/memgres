@@ -41,6 +41,13 @@ public class DatabaseRegistry {
         return databases.get(name);
     }
 
+    /** Disk persistence for the databases of this registry, or null in in-memory mode. */
+    private volatile ServerPersistence serverPersistence;
+
+    public void setServerPersistence(ServerPersistence serverPersistence) {
+        this.serverPersistence = serverPersistence;
+    }
+
     /** Create a new database. Returns false if it already exists or the instance is full. */
     public boolean createDatabase(String name) {
         if (databases.size() >= maxDatabases) {
@@ -51,21 +58,56 @@ public class DatabaseRegistry {
         db.setMaxConnections(maxConnections);
         db.setMaxPreparedTransactions(maxPreparedTransactions);
         db.setDatabaseRegistry(this);
-        return databases.putIfAbsent(name, db) == null;
+        if (databases.putIfAbsent(name, db) != null) return false;
+        ServerPersistence sp = serverPersistence;
+        if (sp != null) {
+            try {
+                sp.onDatabaseCreated(name, db);
+            } catch (RuntimeException e) {
+                databases.remove(name, db);
+                throw e;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Register a database found on disk during startup. No persistence hook fires: the caller
+     * (the persistence layer) opens its storage itself.
+     */
+    public Database addRecoveredDatabase(String name) {
+        Database db = new Database();
+        db.setMaxConnections(maxConnections);
+        db.setMaxPreparedTransactions(maxPreparedTransactions);
+        db.setDatabaseRegistry(this);
+        databases.put(name, db);
+        return db;
     }
 
     /** Drop a database. Returns false if it doesn't exist. */
     public boolean dropDatabase(String name) {
-        return databases.remove(name) != null;
+        Database removed = databases.remove(name);
+        if (removed == null) return false;
+        ServerPersistence sp = serverPersistence;
+        if (sp != null) sp.onDatabaseDropped(name, removed);
+        return true;
     }
 
     /** Rename a database. Returns false if old doesn't exist or new already exists. */
     public boolean renameDatabase(String oldName, String newName) {
         Database db = databases.get(oldName);
         if (db == null) return false;
+        if (databases.containsKey(newName)) return false;
+        ServerPersistence sp = serverPersistence;
+        if (sp != null) sp.onDatabaseRenamed(oldName, newName, db);
         if (databases.putIfAbsent(newName, db) != null) return false;
         databases.remove(oldName);
         return true;
+    }
+
+    /** Every database currently registered. */
+    public java.util.Collection<Database> getAllDatabases() {
+        return databases.values();
     }
 
     /** Check if a database exists. */

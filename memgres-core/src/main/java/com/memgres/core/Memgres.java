@@ -3,6 +3,8 @@ package com.memgres.core;
 import com.memgres.engine.Database;
 import com.memgres.engine.DatabaseRegistry;
 import com.memgres.engine.DatabaseSnapshot;
+import com.memgres.engine.Persistence;
+import com.memgres.engine.ServerPersistence;
 import com.memgres.pgwire.PgWireServer;
 
 import java.io.Closeable;
@@ -63,16 +65,34 @@ public class Memgres implements Closeable {
     private final String user;
     private final DatabaseRegistry registry;
     private final Database database;
+    /** 监听地址限定；null 表示"回环 + 通配"。 */
+    private final String bindAddress;
+    /** 单次 COPY FROM STDIN 允许累积的最大输入字节数。 */
+    private final long copyBufferLimitBytes;
+    /** 磁盘持久化目录；null 表示纯内存模式（默认，行为与无持久化时完全一致）。 */
+    private final String dataDir;
+    /** 每次提交是否 fsync 写前日志。true（默认）= 进程被 kill -9 不丢已提交事务。 */
+    private final boolean walSync;
+    /** WAL 累计超过该字节数时触发一次检查点（折叠为快照并截断日志）。 */
+    private final long walCheckpointBytes;
+    private ServerPersistence serverPersistence;
+    private Persistence persistence;
     private PgWireServer server;
     private int actualPort;
     private DatabaseSnapshot snapshot;
 
     private Memgres(int port, int maxConnections, int maxPreparedTransactions, boolean logStatements,
-                    String defaultDatabaseName, String user) {
+                    String defaultDatabaseName, String user, String bindAddress,
+                    long copyBufferLimitBytes, String dataDir, boolean walSync, long walCheckpointBytes) {
         this.requestedPort = port;
         this.logStatements = logStatements;
         this.defaultDatabaseName = defaultDatabaseName;
         this.user = user;
+        this.bindAddress = bindAddress;
+        this.copyBufferLimitBytes = copyBufferLimitBytes;
+        this.dataDir = dataDir;
+        this.walSync = walSync;
+        this.walCheckpointBytes = walCheckpointBytes;
         this.registry = new DatabaseRegistry(defaultDatabaseName);
         this.registry.setMaxConnections(maxConnections);
         this.registry.setMaxPreparedTransactions(maxPreparedTransactions);
@@ -82,9 +102,25 @@ public class Memgres implements Closeable {
     public Memgres start() {
         // Instance setting takes precedence; fall back to deprecated static field
         if (logStatements) logAllStatements = true;
-        server = new PgWireServer(registry, user);
-        actualPort = server.start(requestedPort);
+        // Recovery runs before the server accepts a single connection: the default database is
+        // rebuilt from the checkpoint and the write-ahead log, then the durability layer is bound.
+        if (dataDir != null && !dataDir.isEmpty()) {
+            try {
+                serverPersistence = ServerPersistence.open(registry, java.nio.file.Paths.get(dataDir),
+                        walSync, walCheckpointBytes);
+                persistence = serverPersistence.getDefaultPersistence();
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("failed to open persistence directory: " + dataDir, e);
+            }
+        }
+        server = new PgWireServer(registry, user, copyBufferLimitBytes);
+        actualPort = server.start(bindAddress, requestedPort);
         return this;
+    }
+
+    /** The durability layer, or null in in-memory mode. */
+    public Persistence getPersistence() {
+        return persistence;
     }
 
     public int getPort() {
@@ -142,6 +178,43 @@ public class Memgres implements Closeable {
     public void close() {
         if (server != null) {
             server.stop();
+            server = null;
+        }
+        if (serverPersistence != null) {
+            try {
+                serverPersistence.close();
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("failed to flush persistence directory: " + dataDir, e);
+            } finally {
+                database.setPersistence(null);
+                persistence = null;
+                serverPersistence = null;
+            }
+        }
+    }
+
+    /**
+     * Fault-injection / test helper: abandon this instance the way an abrupt process death would,
+     * without writing a final checkpoint. Every commit already recorded in the WAL stays on disk
+     * exactly as a killed process would leave it; the in-process directory lock and sockets are
+     * released only because the test JVM outlives the "dead" instance. Never use in production -
+     * use {@link #close()} for a clean shutdown.
+     */
+    public void abandon() {
+        if (server != null) {
+            server.stop();
+            server = null;
+        }
+        if (serverPersistence != null) {
+            try {
+                serverPersistence.abandon();
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("failed to abandon persistence directory: " + dataDir, e);
+            } finally {
+                database.setPersistence(null);
+                persistence = null;
+                serverPersistence = null;
+            }
         }
     }
 
@@ -156,6 +229,37 @@ public class Memgres implements Closeable {
         private String defaultDatabaseName = "memgres";
         private int maxPreparedTransactions = 0;
         private String user = "memgres";
+        /** 限定监听地址；null 表示保持"回环 + 通配"。 */
+        private String bindAddress;
+        /** 单次 COPY FROM STDIN 的输入上限，字节；缺省 64MB。 */
+        private long copyBufferLimitBytes = 64L * 1024 * 1024;
+        /** 磁盘持久化目录；null 表示纯内存（默认）。 */
+        private String dataDir;
+        /** 提交时是否 fsync 写前日志；默认 true。 */
+        private boolean walSync = true;
+        /** WAL 大小触发检查点的阈值，字节；默认 32MB。 */
+        private long walCheckpointBytes = 32L * 1024 * 1024;
+
+        /**
+         * 打开磁盘持久化：目录存放检查点快照与写前日志。启动时先恢复该目录中的数据，
+         * 提交时先落盘再返回；进程被 kill -9 后重启不丢已提交事务。
+         */
+        public Builder dataDir(String dataDir) {
+            this.dataDir = dataDir;
+            return this;
+        }
+
+        /** 每次提交是否 fsync 写前日志。默认 true；设为 false 可提速，但断电/强杀可能丢最后若干次提交。 */
+        public Builder walSync(boolean walSync) {
+            this.walSync = walSync;
+            return this;
+        }
+
+        /** WAL 累计超过该字节数时触发一次检查点。默认 32MB。 */
+        public Builder walCheckpointBytes(long walCheckpointBytes) {
+            this.walCheckpointBytes = walCheckpointBytes;
+            return this;
+        }
 
         public Builder port(int port) {
             this.port = port;
@@ -213,9 +317,32 @@ public class Memgres implements Closeable {
             return this;
         }
 
+        /**
+         * 限定监听地址；不设置表示沿用"回环 + 通配"。
+         *
+         * <p>引擎本身没有凭据，通配绑定等于把缓存库的读写权限开放给同网段所有人。
+         * 被 proxy 内嵌时应传 {@code cache.host}（出厂 {@code 127.0.0.1}），只绑该地址。</p>
+         *
+         * @param bindAddress 绑定地址，null/空表示不限定
+         */
+        public Builder bindAddress(String bindAddress) {
+            this.bindAddress = bindAddress;
+            return this;
+        }
+
+        /**
+         * 设置单次 COPY FROM STDIN 允许累积的最大输入字节数。缺省 64MB。
+         * 大表 COPY 会以 54000 被拒，除非调大该值；调大意味着 COPY 期间内存峰值上升。
+         */
+        public Builder copyBufferLimitBytes(long copyBufferLimitBytes) {
+            this.copyBufferLimitBytes = copyBufferLimitBytes;
+            return this;
+        }
+
         public Memgres build() {
             return new Memgres(port, maxConnections, maxPreparedTransactions, logAllStatements,
-                    defaultDatabaseName, user);
+                    defaultDatabaseName, user, bindAddress, copyBufferLimitBytes,
+                    dataDir, walSync, walCheckpointBytes);
         }
     }
 }

@@ -33,6 +33,16 @@ public class Sequence {
     private boolean internal;
     /** UNLOGGED, which a sequence carries as any other relation does and pg_class reports. */
     private boolean unlogged;
+    /** Set when the counter or called flag moved since the durability layer last wrote it out. */
+    private volatile boolean dirty = false;
+    /** The database this sequence lives in; told as soon as the counter moves (durability hook). */
+    private volatile Database owner;
+
+    /** Whether this sequence's state changed since the durability layer last persisted it. */
+    public boolean isDirty() { return dirty; }
+
+    /** Clear the dirty flag once the durability layer has written this sequence's state. */
+    public void clearDirty() { dirty = false; }
 
     /**
      * What tells one sequence from another for the length of a session.
@@ -44,6 +54,17 @@ public class Sequence {
      */
     private static final AtomicLong INSTANCES = new AtomicLong();
     private final long instanceId = INSTANCES.incrementAndGet();
+
+    void setOwner(Database owner) { this.owner = owner; }
+
+    /**
+     * A counter value is never rolled back, so it has to be durable the moment it is handed out:
+     * a transaction that consumes nextval and is then killed leaves no commit record to carry it.
+     */
+    private void persistAdvance() {
+        Database db = owner;
+        if (db != null) db.persistSequenceChange();
+    }
 
     /** This sequence's identity: stable across renames, and never reused by another sequence. */
     public long getInstanceId() { return instanceId; }
@@ -101,6 +122,8 @@ public class Sequence {
     public synchronized long nextVal() {
         if (!called) {
             called = true;
+            dirty = true;
+            persistAdvance();
             return currentValue.get();
         }
         long current = currentValue.get();
@@ -125,6 +148,8 @@ public class Sequence {
             }
         }
         currentValue.set(next);
+        dirty = true;
+        persistAdvance();
         return next;
     }
 
@@ -161,6 +186,8 @@ public class Sequence {
             currentValue.set(candidate);
             reserved++;
         }
+        dirty = true;
+        persistAdvance();
         return new long[]{first, reserved};
     }
 
@@ -179,6 +206,8 @@ public class Sequence {
         }
         currentValue.set(value);
         called = true;
+        dirty = true;
+        persistAdvance();
         return value;
     }
 
@@ -196,6 +225,8 @@ public class Sequence {
             // We set called=false so the next nextval returns currentValue directly
             called = false;
         }
+        dirty = true;
+        persistAdvance();
         return value;
     }
 
@@ -209,12 +240,16 @@ public class Sequence {
         resetGeneration++;
         currentValue.set(startWith);
         called = false;
+        dirty = true;
+        persistAdvance();
     }
 
     public synchronized void restart(long value) {
         resetGeneration++;
         currentValue.set(value);
         called = false;
+        dirty = true;
+        persistAdvance();
     }
 
     /** Set the counter and its called flag together, as ALTER SEQUENCE resolves them as a pair. */
@@ -222,6 +257,10 @@ public class Sequence {
         resetGeneration++;
         currentValue.set(value);
         this.called = isCalled;
+        dirty = true;
+        // Replay and checkpoint rebuilding write restored state directly; the owner is set but
+        // its persistence has no handle yet during replay, so persistAdvance is a no-op there.
+        persistAdvance();
     }
 
     /**

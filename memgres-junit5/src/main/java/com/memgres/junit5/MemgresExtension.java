@@ -163,7 +163,7 @@ public class MemgresExtension implements BeforeAllCallback, AfterAllCallback,
      */
     public Connection getConnection() throws SQLException {
         ensureRunning();
-        return DriverManager.getConnection(getJdbcUrl(), memgres.getUser(), memgres.getPassword());
+        return DriverManager.getConnection(getJdbcUrl(), memgres.getUser(), "");
     }
 
     /**

@@ -56,6 +56,8 @@ public class PgWireServer {
     private final CancelRegistry cancelRegistry = new CancelRegistry();
     /** Identity given to a connection whose startup packet names no user; never a credential. */
     private final String defaultUser;
+    /** Max bytes a single COPY FROM STDIN may accumulate before the engine refuses it. */
+    private final long copyBufferLimitBytes;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
     /** Serves loopback specifically, so an on-host client cannot be answered by anyone else. */
@@ -63,19 +65,47 @@ public class PgWireServer {
     /** Serves every interface, bound in every start next to the loopback socket. */
     private Channel serverChannel;
 
+    /** Default COPY input bound: 64 MB, matching the historical hard-coded limit. */
+    public static final long DEFAULT_COPY_BUFFER_LIMIT_BYTES = 64L * 1024 * 1024;
+
     public PgWireServer(DatabaseRegistry registry) {
-        this(registry, "memgres");
+        this(registry, "memgres", DEFAULT_COPY_BUFFER_LIMIT_BYTES);
     }
 
     public PgWireServer(DatabaseRegistry registry, String defaultUser) {
+        this(registry, defaultUser, DEFAULT_COPY_BUFFER_LIMIT_BYTES);
+    }
+
+    public PgWireServer(DatabaseRegistry registry, String defaultUser, long copyBufferLimitBytes) {
         this.registry = registry;
         this.defaultUser = defaultUser == null || defaultUser.isEmpty() ? "memgres" : defaultUser;
+        this.copyBufferLimitBytes = copyBufferLimitBytes > 0
+                ? copyBufferLimitBytes : DEFAULT_COPY_BUFFER_LIMIT_BYTES;
     }
 
     /** The identity a connection runs as when its startup packet names no user. */
     public String defaultUser() { return defaultUser; }
 
     public int start(int port) {
+        return start(null, port);
+    }
+
+    /**
+     * 在指定地址上启动；{@code bindHost} 为空时保持"回环 + 通配"的原有行为。
+     *
+     * <p><b>为什么需要限定绑定地址：</b>本引擎没有任何形式的凭据，启动包里的用户名就是身份。
+     * 作为独立服务使用时"远程客户端是部署契约的一部分"，但被 proxy 内嵌时（PG 转发代理的缓存库）
+     * 客户完全没有理由把它暴露到局域网：实测从同网段任意机器可以直接 {@code select}、
+     * {@code update}、甚至建表，等于把业务缓存库的读写权限开放给所有人。因此 proxy 装配时把
+     * {@code cache.host} 一并传进来（出厂配置是 {@code 127.0.0.1}），只绑定该地址。</p>
+     *
+     * @param bindHost 绑定地址；null/空/通配表示沿用"回环 + 通配"双绑定
+     * @param port     监听端口，0 表示随机
+     * @return 实际监听端口
+     */
+    public int start(String bindHost, int port) {
+        String host = (bindHost == null) ? "" : bindHost.trim();
+        boolean wildcard = host.isEmpty() || BIND_ALL_INTERFACES.equals(host) || "::".equals(host);
         bossGroup = new NioEventLoopGroup(1);
         workerGroup = new NioEventLoopGroup(0, new DeepStackThreadFactory());
 
@@ -88,7 +118,8 @@ public class PgWireServer {
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(
                                     new PgWireDecoder(cancelRegistry),
-                                    new PgWireHandler(registry, cancelRegistry, defaultUser)
+                                    new PgWireHandler(registry, cancelRegistry, defaultUser,
+                                            copyBufferLimitBytes)
                             );
                         }
                     })
@@ -100,29 +131,47 @@ public class PgWireServer {
                     // ACK arrived, adding up to 40ms to each round trip on a LAN.
                     .childOption(ChannelOption.TCP_NODELAY, true);
 
-            serverChannelLoopback = b.bind(BIND_LOOPBACK, port).sync().channel();
-            int boundPort = ((InetSocketAddress) serverChannelLoopback.localAddress()).getPort();
+            if (wildcard) {
+                serverChannelLoopback = b.bind(BIND_LOOPBACK, port).sync().channel();
+                int boundPort = ((InetSocketAddress) serverChannelLoopback.localAddress()).getPort();
 
-            // The wildcard goes on the number loopback just proved free, in every start: remote
-            // clients are part of the deployment contract. Binding it after the specific address
-            // is what makes the pair airtight: the reverse order leaves the specific address open
-            // for a stranger to take between the two binds.
-            try {
-                serverChannel = b.bind(BIND_ALL_INTERFACES, boundPort).sync().channel();
-            } catch (InterruptedException e) {
-                serverChannelLoopback.close().syncUninterruptibly();
-                serverChannelLoopback = null;
-                Thread.currentThread().interrupt();
-                throw e;
-            } catch (Exception wildcardTaken) {
-                serverChannelLoopback.close().syncUninterruptibly();
-                serverChannelLoopback = null;
-                throw new RuntimeException("Failed to bind " + BIND_ALL_INTERFACES + ":" + boundPort
-                        + " after loopback was taken; the port is held by another process", wildcardTaken);
+                // The wildcard goes on the number loopback just proved free, in every start: remote
+                // clients are part of the deployment contract. Binding it after the specific address
+                // is what makes the pair airtight: the reverse order leaves the specific address open
+                // for a stranger to take between the two binds.
+                try {
+                    serverChannel = b.bind(BIND_ALL_INTERFACES, boundPort).sync().channel();
+                } catch (InterruptedException e) {
+                    serverChannelLoopback.close().syncUninterruptibly();
+                    serverChannelLoopback = null;
+                    Thread.currentThread().interrupt();
+                    throw e;
+                } catch (Exception wildcardTaken) {
+                    serverChannelLoopback.close().syncUninterruptibly();
+                    serverChannelLoopback = null;
+                    throw new RuntimeException("Failed to bind " + BIND_ALL_INTERFACES + ":" + boundPort
+                            + " after loopback was taken; the port is held by another process", wildcardTaken);
+                }
+
+                LOG.info("PgWire server listening on {}:{} and {}:{}",
+                        BIND_ALL_INTERFACES, boundPort, BIND_LOOPBACK, boundPort);
+                return boundPort;
             }
 
-            LOG.info("PgWire server listening on {}:{} and {}:{}",
-                    BIND_ALL_INTERFACES, boundPort, BIND_LOOPBACK, boundPort);
+            // 指定地址：只绑这一个套接字，不做通配。缓存库与 proxy 同机，不需要对外。
+            try {
+                serverChannel = b.bind(host, port).sync().channel();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            } catch (Exception bindFailed) {
+                // 必须把地址与端口写进消息：底层只给 "Address already in use"，没有端口号时
+                // 运维无法判断是被谁占了、该改哪个配置项。
+                throw new RuntimeException("缓存引擎无法监听 " + host + ":" + port
+                        + "（端口已被占用或地址不可用）: " + bindFailed.getMessage(), bindFailed);
+            }
+            int boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+            LOG.info("PgWire server listening on {}:{} (bind restricted, remote clients refused)", host, boundPort);
             return boundPort;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

@@ -10,9 +10,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Verifies that leftover FOR ALL TABLES publications block UPDATE/DELETE
  * on tables without a primary key, and that dropping the publication
- * restores normal operation. This mirrors the scenario where
- * IndexComparisonTest.cleanPg() must drop publications to avoid
- * replica identity errors on a shared PG instance.
+ * restores normal operation. This mirrors the scenario the old shared-PG
+ * index suite had to clean up before each run (see IndexComparisonPg187Test,
+ * which no longer talks to a live server at all).
  */
 class ReplicaIdentityPublicationTest {
 

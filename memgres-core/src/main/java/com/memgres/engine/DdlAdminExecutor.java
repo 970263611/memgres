@@ -153,7 +153,22 @@ class DdlAdminExecutor {
                     if (pt == null) {
                         throw new MemgresException("prepared transaction with identifier \"" + gid + "\" does not exist", "42704");
                     }
+                    // Durability: a live prepared transaction is recorded before its rows become
+                    // visible, so the WAL order matches commit order; the holder session still
+                    // owns the uncommitted rows and is the capture's "self".
+                    Persistence preparedPersistence = executor.database.getPersistence();
+                    if (preparedPersistence != null && pt.recoveredImage == null) {
+                        preparedPersistence.persistPreparedCommit(executor.database, gid, pt.holder,
+                                pt.undoLog, pt.sqlLog);
+                    }
                     Session.commitPreparedTransaction(pt);
+                    if (preparedPersistence != null && pt.recoveredImage != null) {
+                        // Recovered from disk after a crash: its effect was never applied to this
+                        // in-memory database, so apply the stored image now and record only the
+                        // resolution; replay applies the prepared image at that point.
+                        preparedPersistence.applyRecoveredPrepared(executor.database, pt.recoveredImage);
+                        preparedPersistence.persistResolvePrepared(executor.database, gid, true);
+                    }
                     break;
                 }
                 case ROLLBACK_PREPARED: {
@@ -163,6 +178,10 @@ class DdlAdminExecutor {
                         throw new MemgresException("prepared transaction with identifier \"" + gid + "\" does not exist", "42704");
                     }
                     Session.rollbackPreparedTransaction(executor.database, pt);
+                    Persistence rollbackPersistence = executor.database.getPersistence();
+                    if (rollbackPersistence != null) {
+                        rollbackPersistence.persistResolvePrepared(executor.database, gid, false);
+                    }
                     break;
                 }
             }

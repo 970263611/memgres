@@ -46,9 +46,18 @@ class PgWireCopyHandler {
      */
     boolean copyFromExtended;
 
+    /** Per-server bound on the bytes a single COPY FROM STDIN may accumulate. */
+    private final long copyBufferLimitBytes;
+
     PgWireCopyHandler(Session session, PgWireHandler owner) {
+        this(session, owner, PgWireServer.DEFAULT_COPY_BUFFER_LIMIT_BYTES);
+    }
+
+    PgWireCopyHandler(Session session, PgWireHandler owner, long copyBufferLimitBytes) {
         this.session = session;
         this.owner = owner;
+        this.copyBufferLimitBytes = copyBufferLimitBytes > 0
+                ? copyBufferLimitBytes : PgWireServer.DEFAULT_COPY_BUFFER_LIMIT_BYTES;
     }
 
     // ---- COPY TO STDOUT ----
@@ -280,22 +289,15 @@ class PgWireCopyHandler {
         inCopyFromMode = true;
         activeCopyStmt = copyStmt;
         copyBuffer = new ByteArrayOutputStream();
+        // A previous COPY that hit the buffer limit may have been abandoned before CopyDone;
+        // clear the latch so the next COPY on this connection actually accumulates its rows.
+        copyLimitExceeded = false;
         copyRowCount = 0;
         copySkippedCount = 0;
         copyLineNumber = 0;
         copyLineText = null;
         copyFromExtended = extended;
     }
-
-    /**
-     * Upper bound on the bytes a single COPY FROM STDIN may accumulate.
-     *
-     * <p>Each incoming CopyData frame is itself capped by the decoder, but a client may send
-     * arbitrarily many frames before CopyDone. Without a total bound, one connection can grow
-     * the buffer without limit and exhaust the heap. 64 MB is well above any test fixture
-     * while keeping the worst-case allocation per COPY bounded.
-     */
-    private static final long COPY_BUFFER_LIMIT = 64L * 1024 * 1024;
 
     /** Set once a COPY has exceeded its buffer budget, so later frames are ignored. */
     private boolean copyLimitExceeded;
@@ -305,13 +307,19 @@ class PgWireCopyHandler {
         if (copyLimitExceeded) return;
         byte[] data = msg.getCopyData();
         if (data != null) {
-            if (copyBuffer.size() + (long) data.length > COPY_BUFFER_LIMIT) {
+            long accumulated = (long) copyBuffer.size() + data.length;
+            if (accumulated > copyBufferLimitBytes) {
                 // Stop accumulating and fail the COPY. The connection stays usable after
                 // the error: the client still sends CopyDone/Sync, which we absorb below.
                 copyLimitExceeded = true;
                 copyBuffer.reset();
+                LOG.warn("[copy] COPY FROM STDIN exceeds buffer limit: accumulated={} bytes, limit={} bytes, "
+                                + "table={}, incomingFrame={} bytes; raise cache.engine.copyBufferLimitMb "
+                                + "to admit larger tables",
+                        accumulated, copyBufferLimitBytes,
+                        activeCopyStmt == null ? "?" : activeCopyStmt.table(), data.length);
                 PgWireHandler.sendErrorSimple(ctx, "54000",
-                        "COPY FROM STDIN exceeds the " + COPY_BUFFER_LIMIT + " byte buffer limit");
+                        "COPY FROM STDIN exceeds the " + copyBufferLimitBytes + " byte buffer limit");
                 if (copyFromExtended) owner.setErrorPendingUntilSync(ctx);
                 return;
             }
@@ -322,9 +330,10 @@ class PgWireCopyHandler {
     /** Handle CopyDone: parse and insert all collected data. */
     void handleCopyDone(ChannelHandlerContext ctx) {
         // A COPY that already failed its buffer budget has an empty, unusable buffer.
-        // CopyDone still arrives from the client; absorb it without trying to parse.
+        // CopyDone still arrives from the client; absorb it without trying to parse, but end the
+        // COPY exchange as the client is waiting for: the error alone is not the end of it.
         if (copyLimitExceeded) {
-            copyLimitExceeded = false;
+            finishRejectedCopy(ctx);
             return;
         }
         boolean extended = copyFromExtended;
@@ -457,6 +466,13 @@ class PgWireCopyHandler {
             } catch (RuntimeException endOfCopy) {
                 rollbackCopyRows(insertedRows);
                 throw endOfCopy;
+            }
+            // Durability: in autocommit, COPY FROM is its own transaction. Persist the target
+            // table's committed rows before the client is told the COPY succeeded.
+            com.memgres.engine.Persistence copyPersistence =
+                    session.getDatabase().getPersistence();
+            if (copyPersistence != null && session.getStatus() == Session.TransactionStatus.IDLE) {
+                copyPersistence.persistBulkCopy(session, activeCopyStmt.table());
             }
             PgWireHandler.sendCommandComplete(ctx, "COPY " + copyRowCount);
         } catch (MemgresException e) {
@@ -1012,6 +1028,13 @@ class PgWireCopyHandler {
 
     /** Handle CopyFail: abort the COPY. */
     void handleCopyFail(ChannelHandlerContext ctx, PgWireMessage msg) {
+        if (copyLimitExceeded) {
+            // The sender gave up on a copy the server already refused for its size. Answering
+            // again would put a second ErrorResponse on the wire; only the end of the exchange
+            // is still owed.
+            finishRejectedCopy(ctx);
+            return;
+        }
         String errorMsg = msg.getQuery();
         boolean extended = copyFromExtended;
         MemgresException failed = new MemgresException(
@@ -1122,12 +1145,30 @@ class PgWireCopyHandler {
         return rows;
     }
 
+    /**
+     * End the COPY exchange after the buffer-limit refusal. The error is already on the wire
+     * (sent by {@link #handleCopyData}); what the client is still waiting for is the message that
+     * closes the statement: ReadyForQuery under a simple Query, and under Execute the Sync that
+     * follows, which {@link PgWireHandler#setErrorPendingUntilSync} has to reach with the copy
+     * no longer active.
+     */
+    private void finishRejectedCopy(ChannelHandlerContext ctx) {
+        boolean extended = copyFromExtended;
+        resetCopyState();
+        if (extended) {
+            owner.setErrorPendingUntilSync(ctx);
+        } else {
+            PgWireHandler.sendReadyForQuery(ctx, session);
+        }
+    }
+
     private void resetCopyState() {
         // A copy that ended without finishing owes nothing: its rows have gone back out again.
         session.discardCopyFrom();
         inCopyFromMode = false;
         activeCopyStmt = null;
         copyBuffer = null;
+        copyLimitExceeded = false;
         copyRowCount = 0;
         copySkippedCount = 0;
         copyLineNumber = 0;

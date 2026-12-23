@@ -57,6 +57,30 @@ public class Session {
     private volatile TransactionStatus status = TransactionStatus.IDLE;
     private final List<UndoEntry> undoLog = new ArrayList<>();
     /**
+     * One statement executed during the current transaction, with the search_path in effect when
+     * it ran. At COMMIT the durability layer keeps the DDL subset and replays it after a crash;
+     * DML is persisted as committed row images instead. The search_path travels with each DDL
+     * because it is session state: an unqualified CREATE TABLE belongs to the schema that was
+     * first on the path of the session that issued it, not to whatever a previous session left
+     * on the single replay session. Cleared when the transaction ends.
+     */
+    private final List<SqlRecord> txSqlLog = new ArrayList<>();
+    /** The statement currently executing, used when an autocommit statement is persisted. */
+    private SqlRecord currentSqlRecord;
+    /** Index in {@link #txSqlLog} where the running top-level statement's records start, or -1. */
+    private int activeSqlMark = -1;
+
+    /** Statement text plus the non-default search_path it ran under (null when default). */
+    public static final class SqlRecord {
+        public final String sql;
+        public final String searchPath;
+
+        public SqlRecord(String sql, String searchPath) {
+            this.sql = sql;
+            this.searchPath = searchPath;
+        }
+    }
+    /**
      * Established savepoints, innermost last.
      *
      * <p>A savepoint name is not a key: {@code SAVEPOINT s} twice establishes two, the second
@@ -775,6 +799,34 @@ public class Session {
         if (sql.isEmpty()) {
             return QueryResult.empty();
         }
+        // A persistence layer that failed a write has switched the database to read-only: its
+        // memory is ahead of disk, so letting more writes in would make the divergence worse.
+        // Reads and session settings keep working; transaction abort is allowed so a client can
+        // always leave an open block.
+        Persistence gate = database.getPersistence();
+        if (gate != null && gate.isFailed()) {
+            String lead = sql.toUpperCase(java.util.Locale.ROOT);
+            boolean readOnly = lead.startsWith("SELECT") || lead.startsWith("SHOW")
+                    || lead.startsWith("EXPLAIN") || lead.startsWith("VALUES")
+                    || lead.startsWith("TABLE ") || lead.startsWith("SET")
+                    || lead.startsWith("RESET") || lead.startsWith("ROLLBACK")
+                    || lead.startsWith("ABORT");
+            if (!readOnly) {
+                throw new MemgresException("persistence is unavailable, database is read-only: "
+                        + gate.getFailureMessage(), "58030");
+            }
+        }
+        // Durability: remember the statement text and the search_path it runs under on the
+        // transaction log and as the statement currently running (autocommit persistence reads it
+        // in endStatementScope). The entry is trimmed again in the finally block unless the
+        // statement leaves us inside a transaction.
+        final SqlRecord prevSqlRecord = this.currentSqlRecord;
+        final int prevSqlMark = this.activeSqlMark;
+        final int sqlMark = txSqlLog.size();
+        SqlRecord sqlRecord = new SqlRecord(sql, searchPathForLog());
+        this.currentSqlRecord = sqlRecord;
+        this.activeSqlMark = sqlMark;
+        txSqlLog.add(sqlRecord);
 
         // Check if this is a transaction command (allowed even in FAILED state)
         String upper = sql.toUpperCase(java.util.Locale.ROOT).trim();
@@ -872,6 +924,14 @@ public class Session {
         } finally {
             executingStatement = false;
             Database.bindViewer(outerViewer);
+            if (status != TransactionStatus.IN_TRANSACTION) {
+                // The statement either ran on its own (autocommit) or ended the transaction
+                // (COMMIT/ROLLBACK); either way its text must not linger into a later
+                // transaction's DDL replay list.
+                trimTxSqlLog(sqlMark);
+            }
+            this.currentSqlRecord = prevSqlRecord;
+            this.activeSqlMark = prevSqlMark;
             if (timeoutTask != null && !timeoutTask.cancel(false)) {
                 // Too late to cancel: the task is already interrupting us. Let it finish, or the
                 // interrupt lands after the clear below and kills the next statement instead.
@@ -884,6 +944,69 @@ public class Session {
             StatementCancel.bind(outerToken);
             // The interrupt was ours. Leaving it set would cancel whatever runs next on this thread.
             Thread.interrupted();
+        }
+    }
+
+    /** The non-default search_path in force now, as carried by each logged SQL record. */
+    private String searchPathForLog() {
+        String effectivePath = gucSettings.get("search_path");
+        String defaultPath = gucSettings.getResetValue("search_path");
+        if (effectivePath != null && effectivePath.equals(defaultPath)) {
+            return null;
+        }
+        return effectivePath;
+    }
+
+    /**
+     * Record a statement executed inside PL/pgSQL (a function, procedure, trigger or DO block)
+     * rather than through {@link #execute}. Those nested statements bypass this session's SQL
+     * log, so schema changes made by them would never be replayed after a restart. Only
+     * DDL-looking texts are kept: DML is persisted as committed row images instead, and a
+     * function looping over a million INSERTs must not accumulate a million log entries.
+     */
+    public void recordNestedSql(String sql) {
+        if (sql == null) return;
+        String text = sql.trim();
+        if (text.endsWith(";")) {
+            text = text.substring(0, text.length() - 1).trim();
+        }
+        if (text.isEmpty() || !mayBeDdl(text)) return;
+        txSqlLog.add(new SqlRecord(text, searchPathForLog()));
+    }
+
+    private static boolean mayBeDdl(String text) {
+        int i = 0;
+        int n = text.length();
+        while (i < n && Character.isWhitespace(text.charAt(i))) i++;
+        int start = i;
+        while (i < n && (Character.isLetter(text.charAt(i)) || text.charAt(i) == '_')) i++;
+        if (i == start) return false;
+        String first = text.substring(start, i).toUpperCase(java.util.Locale.ROOT);
+        switch (first) {
+            case "CREATE":
+            case "ALTER":
+            case "DROP":
+            case "COMMENT":
+            case "REINDEX":
+            case "SECURITY":
+            case "IMPORT":
+            case "GRANT":
+            case "REVOKE":
+            case "REFRESH":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Drop SQL-log entries added since {@code mark}. A size below the mark means commit() or
+     * rollback() already emptied the log, which is also the desired end state.
+     */
+    private void trimTxSqlLog(int mark) {
+        int size = txSqlLog.size();
+        if (size > mark) {
+            txSqlLog.subList(mark, size).clear();
         }
     }
 
@@ -1044,6 +1167,23 @@ public class Session {
         clearSsiState();
         takeBackLentTupleIdentities();
         publishPartitionMoves();
+        // Durability: capture and append the commit record while this transaction still holds its
+        // locks, before any other session can see the new rows and commit on top of them. Doing
+        // this after the visibility swap let a faster committer's row delta reach the WAL first
+        // and the slower one's stale delta land on top. A disk failure is remembered and rethrown
+        // once the session is cleaned up; memory has committed, persistence turns read-only.
+        Persistence commitPersistence = database.getPersistence();
+        MemgresException commitPersistFailure = null;
+        if (commitPersistence != null) {
+            try {
+                commitPersistence.persistCommit(this, undoLog, txSqlLog);
+            } catch (RuntimeException e) {
+                commitPersistFailure = e instanceof MemgresException ? (MemgresException) e
+                        : new MemgresException("could not persist commit: " + e.getMessage(), "58030");
+            }
+        }
+        undoLog.clear();
+        txSqlLog.clear();
         // Swap MVCC maps to new empty instances (atomic from cross-session readers' perspective)
         uncommittedInserts = new ConcurrentHashMap<>();
         uncommittedUpdates = new ConcurrentHashMap<>();
@@ -1060,8 +1200,9 @@ public class Session {
         gucSettings.reset("transaction_read_only");
         gucSettings.reset("transaction_isolation");
         gucSettings.reset("transaction_deferrable");
-        // Discard undo log; changes are permanent
-        undoLog.clear();
+        // The undo log now holds the committed transaction's entries: the durability layer reads
+        // them (and the SQL texts) at the end of commit() to build the write-ahead record, and
+        // clears both lists once the record is on disk.
         savepoints.clear();
         queryRanInTransaction = false;
         database.clearUncommittedObjects(this);
@@ -1107,6 +1248,9 @@ public class Session {
         explicitTransactionBlock = false;
         status = TransactionStatus.IDLE;
         database.incrementXactCommit();
+        if (commitPersistFailure != null) {
+            throw commitPersistFailure;
+        }
     }
 
     public void rollback() {
@@ -1142,6 +1286,7 @@ public class Session {
         gucSettings.reset("transaction_isolation");
         gucSettings.reset("transaction_deferrable");
         undoLog.clear();
+        txSqlLog.clear();
         savepoints.clear();
         queryRanInTransaction = false;
         database.clearUncommittedObjects(this);
@@ -1165,6 +1310,14 @@ public class Session {
         transactionTimestamp = null;
         explicitTransactionBlock = false;
         status = TransactionStatus.IDLE;
+        // A sequence value or large-object change made inside the rolled-back transaction is
+        // not rolled back itself (PostgreSQL never rewinds nextval). Flush it now, before the
+        // client hears the rollback finished: no later commit may come along to carry it, and a
+        // crash in between would hand the same sequence value out twice after recovery.
+        Persistence rolledBackPersistence = database.getPersistence();
+        if (rolledBackPersistence != null) {
+            rolledBackPersistence.persistVolatileQuietly();
+        }
     }
 
     /**
@@ -1180,9 +1333,21 @@ public class Session {
         Map<String, Map<Object[], Object[]>> capturedUpdates = uncommittedUpdates;
         Map<String, List<Object[]>> capturedDeletes = uncommittedDeletes;
         List<UndoEntry> capturedUndo = new ArrayList<>(undoLog);
+        List<SqlRecord> capturedSql = new ArrayList<>(txSqlLog);
 
         String owner = connectingUser != null ? connectingUser : "memgres";
         String dbName = databaseName != null ? databaseName : "memgres";
+        java.time.OffsetDateTime preparedAt = java.time.OffsetDateTime.now();
+
+        // Durability: record the prepared transaction (GID + its net effect) before its state is
+        // detached from this session, so a crash while it is prepared does not lose it. The effect
+        // is captured against the committed state as this session sees it, which is why this runs
+        // before the holder session takes the uncommitted maps over.
+        Persistence preparePersistence = database.getPersistence();
+        if (preparePersistence != null) {
+            preparePersistence.persistPrepare(database, this, gid, transactionId, owner, dbName,
+                    preparedAt, capturedUndo, capturedSql);
+        }
 
         // Keep the uncommitted state owned by a holder session. Clearing it here used to make
         // a PREPAREd transaction's rows and DDL instantly visible to every other connection,
@@ -1201,9 +1366,9 @@ public class Session {
         database.transferUncommittedObjects(this, holder);
 
         Database.PreparedTransaction pt = new Database.PreparedTransaction(
-                gid, transactionId, java.time.OffsetDateTime.now(),
+                gid, transactionId, preparedAt,
                 owner, dbName,
-                capturedUndo, holder, capturedInserts, capturedUpdates, capturedDeletes);
+                capturedUndo, capturedSql, holder, capturedInserts, capturedUpdates, capturedDeletes);
 
         uncommittedInserts = new ConcurrentHashMap<>();
         uncommittedUpdates = new ConcurrentHashMap<>();
@@ -1217,6 +1382,7 @@ public class Session {
         gucSettings.reset("transaction_isolation");
         gucSettings.reset("transaction_deferrable");
         undoLog.clear();
+        txSqlLog.clear();
         savepoints.clear();
         queryRanInTransaction = false;
         database.clearUncommittedObjects(this);
@@ -1261,6 +1427,12 @@ public class Session {
         pt.uncommittedUpdates.clear();
         pt.uncommittedDeletes.clear();
         retirePreparedHolder(pt);
+        // nextval counts never roll back: a prepared transaction rolled back may still have
+        // consumed sequence values (or touched large objects), and those must survive a crash.
+        Persistence persistence = db.getPersistence();
+        if (persistence != null) {
+            persistence.persistVolatileQuietly();
+        }
     }
 
     /** The transaction is over: drop the holder so its writes become visible and the catalogs
@@ -1278,6 +1450,8 @@ public class Session {
     private static final class SavepointFrame {
         final String name;
         final int undoPosition;
+        /** SQL-log length at the savepoint: statements logged after it die with the rollback. */
+        final int sqlLogSize;
         final int notificationCount;
         /** Postponed checks queued before the savepoint; ones queued after it die with it. */
         final int deferredCheckCount;
@@ -1296,12 +1470,13 @@ public class Session {
         Set<String> deferredNames;
         Set<String> immediateNames;
 
-        SavepointFrame(String name, int undoPosition, int notificationCount,
+        SavepointFrame(String name, int undoPosition, int sqlLogSize, int notificationCount,
                        int deferredCheckCount, long lockMark,
                        Map<String, String> sessionGucs, Map<String, String> localGucs,
                        MvccSnapshot mvcc, Set<String> cursorNames) {
             this.name = name;
             this.undoPosition = undoPosition;
+            this.sqlLogSize = sqlLogSize;
             this.notificationCount = notificationCount;
             this.deferredCheckCount = deferredCheckCount;
             this.lockMark = lockMark;
@@ -1378,7 +1553,7 @@ public class Session {
             // Implicit BEGIN
             begin();
         }
-        SavepointFrame frame = new SavepointFrame(name, undoLog.size(),
+        SavepointFrame frame = new SavepointFrame(name, undoLog.size(), txSqlLog.size(),
                 deferredNotifications.size(), deferredFkChecks.size(),
                 database.currentRowLockMark(),
                 getGucSettings().snapshotSessionOverrides(),
@@ -1482,6 +1657,10 @@ public class Session {
         // subtransaction rows for committed ones during the undo. Full rollback uses this same
         // undo-before-clear order for exactly that reason.
         applyUndo(frame.undoPosition);
+        // The DDL a subtransaction ran and then rolled back never became part of the committed
+        // schema, so its SQL text must not survive to COMMIT either: replaying it after a restart
+        // would recreate objects the rolled-back transaction never kept.
+        trimTxSqlLog(frame.sqlLogSize);
 
         if (frame.mvcc != null) {
             uncommittedInserts = frame.mvcc.inserts;
@@ -4000,6 +4179,21 @@ public class Session {
         stmtScopeOutsideTransaction = false;
         rememberUpdateAfterImages(mark);
         if (mark < 0 || !outside || status == TransactionStatus.IN_TRANSACTION) return;
+        // Durability: an autocommit statement is its own transaction. Write its record (DDL text
+        // and committed row images, or a sequence/large-object-only record) before the undo
+        // entries are dropped; a kill after the record is on disk cannot lose the statement.
+        Persistence autocommitPersistence = database.getPersistence();
+        if (autocommitPersistence != null) {
+            List<UndoEntry> deltaUndo = (!failed && mark <= undoLog.size())
+                    ? new ArrayList<>(undoLog.subList(mark, undoLog.size())) : null;
+            // Nested DDL (DO block, procedure, function or trigger) logs its own records after
+            // the top-level one; all of them belong to this autocommit statement.
+            List<SqlRecord> stmtSql = null;
+            if (activeSqlMark >= 0 && activeSqlMark <= txSqlLog.size()) {
+                stmtSql = new ArrayList<>(txSqlLog.subList(activeSqlMark, txSqlLog.size()));
+            }
+            autocommitPersistence.persistAutocommit(this, deltaUndo, failed, currentSqlRecord, stmtSql);
+        }
         // The checks and constraint triggers a statement of its own postponed belong to the
         // implicit transaction it ran in, and a statement that did not finish has neither left to
         // run: the rows they were recorded for are about to be undone. Leaving them queued would
@@ -4029,6 +4223,7 @@ public class Session {
         for (int i = mark; i < undoLog.size(); i++) {
             UndoEntry entry = undoLog.get(i);
             if (entry instanceof UpdateUndo) ((UpdateUndo) entry).rememberAfterImage();
+            else if (entry instanceof InsertUndo) ((InsertUndo) entry).rememberInsertedValues();
         }
     }
 
@@ -4438,6 +4633,20 @@ public class Session {
             table.removeRow(row);
         }
 
+        /**
+         * The row's values as the inserting statement left them, frozen when that statement
+         * ended. The row array itself is mutated in place by later updates of the same
+         * transaction, and other sessions may update it once the transaction commits, so the
+         * durability layer records this snapshot instead of reading the live array.
+         */
+        private Object[] insertedValues;
+
+        public Object[] afterImage() { return insertedValues; }
+
+        void rememberInsertedValues() {
+            if (insertedValues == null) insertedValues = java.util.Arrays.copyOf(row, row.length);
+        }
+
         public String schema() { return schema; }
         public String tableName() { return tableName; }
         public Object[] row() { return row; }
@@ -4596,6 +4805,9 @@ public class Session {
                 System.arraycopy(oldValues, 0, row, 0, oldValues.length);
             }
         }
+
+        /** What the row's values were when the last statement that updated it finished. */
+        public Object[] afterImage() { return newValues == null ? null : java.util.Arrays.copyOf(newValues, newValues.length); }
 
         public String schema() { return schema; }
         public String tableName() { return tableName; }
