@@ -60,9 +60,19 @@ public final class ServerPersistence implements Closeable {
      */
     public static ServerPersistence open(DatabaseRegistry registry, Path rootDir, boolean fsync,
                                          long checkpointBytes) throws IOException {
+        return open(registry, rootDir, fsync, checkpointBytes, false);
+    }
+
+    /**
+     * Open persistence for the registry. When {@code clearDataOnStart} is true, the root directory
+     * is cleared after its lock is acquired and before recovery, removing the default database's
+     * checkpoint/WAL as well as every database directory under {@code databases/}.
+     */
+    public static ServerPersistence open(DatabaseRegistry registry, Path rootDir, boolean fsync,
+                                         long checkpointBytes, boolean clearDataOnStart) throws IOException {
         Files.createDirectories(rootDir);
         Database defaultDb = registry.getDefaultDatabase();
-        Persistence defaultP = Persistence.open(defaultDb, rootDir, fsync, checkpointBytes);
+        Persistence defaultP = Persistence.open(defaultDb, rootDir, fsync, checkpointBytes, clearDataOnStart);
         defaultDb.setPersistence(defaultP);
         ServerPersistence sp = new ServerPersistence(registry, rootDir, fsync, checkpointBytes, defaultP);
         try {

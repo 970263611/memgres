@@ -73,6 +73,8 @@ public class Memgres implements Closeable {
     private final boolean persistenceEnabled;
     /** 磁盘持久化目录；仅在 persistenceEnabled=true 时使用。 */
     private final String dataDir;
+    /** 启动时是否清空持久化目录中的全部数据；默认 false（恢复已有数据）。 */
+    private final boolean clearDataOnStart;
     /** 每次提交是否 fsync 写前日志。true（默认）= 进程被 kill -9 不丢已提交事务。 */
     private final boolean walSync;
     /** WAL 累计超过该字节数时触发一次检查点（折叠为快照并截断日志）。 */
@@ -86,7 +88,7 @@ public class Memgres implements Closeable {
     private Memgres(int port, int maxConnections, int maxPreparedTransactions, boolean logStatements,
                     String defaultDatabaseName, String user, String bindAddress,
                     long copyBufferLimitBytes, boolean persistenceEnabled, String dataDir,
-                    boolean walSync, long walCheckpointBytes) {
+                    boolean clearDataOnStart, boolean walSync, long walCheckpointBytes) {
         this.requestedPort = port;
         this.logStatements = logStatements;
         this.defaultDatabaseName = defaultDatabaseName;
@@ -95,6 +97,7 @@ public class Memgres implements Closeable {
         this.copyBufferLimitBytes = copyBufferLimitBytes;
         this.persistenceEnabled = persistenceEnabled;
         this.dataDir = dataDir;
+        this.clearDataOnStart = clearDataOnStart;
         this.walSync = walSync;
         this.walCheckpointBytes = walCheckpointBytes;
         this.registry = new DatabaseRegistry(defaultDatabaseName);
@@ -118,10 +121,13 @@ public class Memgres implements Closeable {
             throw new IllegalStateException("dataDir is set but persistenceEnabled=false; "
                     + "enable persistence explicitly or remove dataDir");
         }
+        if (clearDataOnStart && !persistenceEnabled) {
+            throw new IllegalStateException("clearDataOnStart=true requires persistenceEnabled=true");
+        }
         if (persistenceEnabled) {
             try {
                 serverPersistence = ServerPersistence.open(registry, java.nio.file.Paths.get(dataDir),
-                        walSync, walCheckpointBytes);
+                        walSync, walCheckpointBytes, clearDataOnStart);
                 persistence = serverPersistence.getDefaultPersistence();
             } catch (java.io.IOException e) {
                 throw new IllegalStateException("failed to open persistence directory: " + dataDir, e);
@@ -135,6 +141,11 @@ public class Memgres implements Closeable {
     /** Whether disk persistence is enabled (explicit switch, default false). */
     public boolean isPersistenceEnabled() {
         return persistenceEnabled;
+    }
+
+    /** Whether all persisted data is cleared on startup (explicit switch, default false). */
+    public boolean isClearDataOnStart() {
+        return clearDataOnStart;
     }
 
     /** The durability layer, or null in in-memory mode. */
@@ -256,6 +267,8 @@ public class Memgres implements Closeable {
         private boolean persistenceEnabled = false;
         /** 磁盘持久化目录；仅在 persistenceEnabled=true 时生效，且必须非空。 */
         private String dataDir;
+        /** 启动时是否清空持久化目录中的全部数据；默认 false（恢复已有数据）。 */
+        private boolean clearDataOnStart = false;
         /** 提交时是否 fsync 写前日志；默认 true。 */
         private boolean walSync = true;
         /** WAL 大小触发检查点的阈值，字节；默认 32MB。 */
@@ -277,6 +290,16 @@ public class Memgres implements Closeable {
          */
         public Builder dataDir(String dataDir) {
             this.dataDir = dataDir;
+            return this;
+        }
+
+        /**
+         * 启动时是否清空持久化目录中的全部数据（含检查点、WAL 与所有非默认库），以空库启动。
+         * 默认 false（恢复已有数据）；设为 true 时必须同时 {@link #persistenceEnabled(true)}。
+         * 清空发生在取得目录独占锁之后，不会误删另一个存活实例的数据；锁文件本身保留。
+         */
+        public Builder clearDataOnStart(boolean clearDataOnStart) {
+            this.clearDataOnStart = clearDataOnStart;
             return this;
         }
 
@@ -373,7 +396,7 @@ public class Memgres implements Closeable {
         public Memgres build() {
             return new Memgres(port, maxConnections, maxPreparedTransactions, logAllStatements,
                     defaultDatabaseName, user, bindAddress, copyBufferLimitBytes,
-                    persistenceEnabled, dataDir, walSync, walCheckpointBytes);
+                    persistenceEnabled, dataDir, clearDataOnStart, walSync, walCheckpointBytes);
         }
     }
 }

@@ -42,6 +42,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -174,16 +175,48 @@ public final class Persistence implements Closeable {
      */
     public static Persistence open(Database database, Path dir, boolean fsync, long checkpointBytes)
             throws IOException {
+        return open(database, dir, fsync, checkpointBytes, false);
+    }
+
+    /**
+     * Open (or create) the persistence directory. When {@code clearDataOnStart} is true, all
+     * persisted data in {@code dir} is deleted after the directory lock is acquired and before
+     * recovery, so the database starts empty and the LSN sequence restarts from 1. The lock file
+     * itself is preserved to keep mutual exclusion with any other live instance.
+     */
+    public static Persistence open(Database database, Path dir, boolean fsync, long checkpointBytes,
+                                   boolean clearDataOnStart) throws IOException {
         Files.createDirectories(dir);
         Persistence p = new Persistence(database, dir, fsync, checkpointBytes);
         p.acquireDirectoryLock();
         try {
+            if (clearDataOnStart) p.clearDataOnStart();
             p.recover();
         } catch (IOException | RuntimeException e) {
             p.releaseDirectoryLock();
             throw e;
         }
         return p;
+    }
+
+    /** Delete every persisted file and subdirectory except the lock file held by this instance. */
+    private void clearDataOnStart() throws IOException {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path entry : ds) {
+                if (entry.getFileName().toString().equals(LOCK_FILE)) continue;
+                deleteRecursively(entry);
+            }
+        }
+        LOG.info("persistence: cleared existing data in {} on startup", dir);
+    }
+
+    private static void deleteRecursively(Path path) throws IOException {
+        if (Files.isDirectory(path) && !Files.isSymbolicLink(path)) {
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(path)) {
+                for (Path child : ds) deleteRecursively(child);
+            }
+        }
+        Files.deleteIfExists(path);
     }
 
     /**

@@ -306,6 +306,7 @@ try (Memgres db = Memgres.builder()
         .port(0)
         .persistenceEnabled(true)      // 默认 false = 纯内存；必须显式打开
         .dataDir("/var/lib/memgres")   // persistenceEnabled=true 时必须非空
+        .clearDataOnStart(false)       // 默认 false = 恢复已有数据；true = 启动时清空全部数据
         .walSync(true)                 // 默认 true：每次提交 fsync 后才返回
         .walCheckpointBytes(32 << 20)  // WAL 超过该字节数触发检查点，默认 32MB
         .build().start()) {
@@ -314,6 +315,8 @@ try (Memgres db = Memgres.builder()
 ```
 
 开关与路径必须一致，启动时不匹配就直接报错，不会静默退化或忽略配置：`persistenceEnabled=true` 但 `dataDir` 为空/未配置时报错；`persistenceEnabled=false`（含默认）但配置了 `dataDir` 时同样报错。这样路径拼错、开关漏开或环境变量未注入都不会伪装成「已落盘」的内存库。
+
+`clearDataOnStart(true)` 是显式的启动清空开关（默认 `false`）：在取得持久化目录独占锁之后、恢复之前，删除目录内除 `pgcache.lock` 外的所有文件与子目录（默认库检查点/WAL 以及 `databases/` 下所有非默认库），以空库启动，LSN 从 1 重新开始；锁文件保留，持有锁期间另一个实例无法打开同一目录，因此不会误删存活实例的数据。设为 `true` 但 `persistenceEnabled=false` 时启动直接报错。需要「重启即重置为干净空库」时打开它，其余场景保持默认以保留崩溃不丢数据的语义。
 
 落盘内容与语义：
 
