@@ -90,7 +90,7 @@ class PersistenceWritePrimitiveTest {
 
     @Test
     void shortWalWriteDegradesToReadOnlyAndAcknowledgesOnlyDurablePrefix(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a)) {
             exec(c, "CREATE TABLE w (id int PRIMARY KEY, v text)");
             exec(c, "INSERT INTO w VALUES (1, 'one')");
@@ -118,7 +118,7 @@ class PersistenceWritePrimitiveTest {
         }
         a.close(); // must not write a checkpoint over the damaged state
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b)) {
             assertEquals(List.of("1|one"), rows(c),
                     "only the last fully durable commit survives the torn write");
@@ -127,7 +127,7 @@ class PersistenceWritePrimitiveTest {
         }
         b.abandon();
 
-        Memgres d = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres d = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(d)) {
             assertEquals(List.of("1|one", "3|three"), rows(c));
         }

@@ -16,7 +16,7 @@ public final class PersistenceKillMain {
 
     public static void main(String[] args) throws Exception {
         String dir = args[0];
-        Memgres db = Memgres.builder().port(0).dataDir(dir).build().start();
+        Memgres db = Memgres.builder().port(0).dataDir(dir).persistenceEnabled(true).build().start();
         try (Connection c = DriverManager.getConnection(db.getJdbcUrl(), db.getUser(), "");
              Statement s = c.createStatement()) {
             s.execute("CREATE TABLE k (id int PRIMARY KEY, v text)");

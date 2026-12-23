@@ -22,7 +22,7 @@ public final class PersistenceRandomKillMain {
         String dir = args[0];
         int maxSteps = Integer.parseInt(args[1]);
         long checkpointBytes = Long.parseLong(args[2]);
-        Memgres db = Memgres.builder().port(0).dataDir(dir)
+        Memgres db = Memgres.builder().port(0).dataDir(dir).persistenceEnabled(true)
                 .walCheckpointBytes(checkpointBytes).build().start();
         Set<Integer> alive = new HashSet<>();
         try (Connection c = DriverManager.getConnection(db.getJdbcUrl(), db.getUser(), "");

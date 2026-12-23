@@ -48,7 +48,7 @@ class PersistenceEnvironmentTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static void exec(Connection c, String... sqls) throws Exception {

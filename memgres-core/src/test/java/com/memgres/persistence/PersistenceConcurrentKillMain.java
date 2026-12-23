@@ -21,7 +21,7 @@ public final class PersistenceConcurrentKillMain {
         long checkpointBytes = Long.parseLong(args[1]);
         Memgres db = Memgres.builder()
                 .port(0)
-                .dataDir(dir)
+                .dataDir(dir).persistenceEnabled(true)
                 .walCheckpointBytes(checkpointBytes)
                 .build()
                 .start();

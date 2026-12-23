@@ -38,7 +38,7 @@ class PersistenceAdversarialTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static void exec(Connection c, String... sqls) throws Exception {
@@ -74,7 +74,7 @@ class PersistenceAdversarialTest {
 
     @Test
     void commitPreparedTransactionIsDurable(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString())
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).build().start();
         try (Connection c = connect(a)) {
             exec(c, "CREATE TABLE p2 (id int, v text)");
@@ -85,7 +85,7 @@ class PersistenceAdversarialTest {
         }
         // No a.close(): the committed prepared transaction must already be on disk.
         a.abandon();
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString())
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).build().start();
         try (Connection c = connect(b)) {
             assertEquals(List.of("1|prepared"), rows(c, "SELECT id, v FROM p2 ORDER BY id"));
@@ -95,7 +95,7 @@ class PersistenceAdversarialTest {
 
     @Test
     void uncommittedPreparedTransactionLeavesNoRowsAfterCrash(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString())
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).build().start();
         try (Connection c = connect(a)) {
             exec(c, "CREATE TABLE p3 (id int, v text)");
@@ -106,7 +106,7 @@ class PersistenceAdversarialTest {
         }
         // The prepared-but-not-committed transaction must not reappear as committed data.
         a.abandon();
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString())
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).build().start();
         try (Connection c = connect(b)) {
             assertEquals(List.of("1|committed"), rows(c, "SELECT id, v FROM p3 ORDER BY id"));

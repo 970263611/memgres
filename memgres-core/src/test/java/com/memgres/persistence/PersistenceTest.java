@@ -31,7 +31,7 @@ class PersistenceTest {
 
     @Test
     void cleanRestartKeepsRowsSequencesAndTypes(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE items (id serial PRIMARY KEY, name text NOT NULL,"
                     + " price numeric(10,2), flag boolean, tags text[], meta jsonb, raw bytea)");
@@ -44,7 +44,7 @@ class PersistenceTest {
         }
         a.close();
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             List<String> rows = new ArrayList<>();
             try (ResultSet rs = s.executeQuery("SELECT id, name, price, flag, tags, meta, raw FROM items ORDER BY id")) {
@@ -71,7 +71,7 @@ class PersistenceTest {
     void killedInstanceLosesNothingCommitted(@TempDir Path dir) throws Exception {
         // Instance A is never closed: it stands in for a process killed with SIGKILL. Everything
         // that returned to the client must be readable by instance B from disk alone.
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE t (id int PRIMARY KEY, label text)");
             s.execute("INSERT INTO t VALUES (1, 'autocommit')");
@@ -83,7 +83,7 @@ class PersistenceTest {
         }
         a.abandon(); // stands in for a process killed before a clean shutdown
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             List<String> rows = new ArrayList<>();
             try (ResultSet rs = s.executeQuery("SELECT id, label FROM t ORDER BY id")) {
@@ -96,7 +96,7 @@ class PersistenceTest {
 
     @Test
     void rollbackIsNotPersistedAndTransactionalDdlIs(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE q (id int)");
             s.execute("BEGIN");
@@ -112,7 +112,7 @@ class PersistenceTest {
         }
         a.abandon(); // rely on the write-ahead log alone for the committed DDL + rows
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             List<String> rows = new ArrayList<>();
             try (ResultSet rs = s.executeQuery("SELECT id, note FROM q ORDER BY id")) {
@@ -125,7 +125,7 @@ class PersistenceTest {
 
     @Test
     void copyFromIsPersisted(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE c (id int, v text)");
             CopyManager cm = c.unwrap(PGConnection.class).getCopyAPI();
@@ -133,7 +133,7 @@ class PersistenceTest {
         }
         a.abandon(); // stands in for a process killed before a clean shutdown
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT count(*), min(v), max(id) FROM c")) {
                 assertTrue(rs.next());
@@ -160,7 +160,7 @@ class PersistenceTest {
         assertTrue(out.contains("READY"), "child output: " + out);
         assertEquals(9, code, "child exit code: " + code + " out=" + out);
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             List<String> rows = new ArrayList<>();
             try (ResultSet rs = s.executeQuery("SELECT id, v FROM k ORDER BY id")) {
@@ -175,7 +175,7 @@ class PersistenceTest {
     void tinyCheckpointThresholdRepeatedCheckpointsStayCorrect(@TempDir Path dir) throws Exception {
         // A 1-byte threshold forces a checkpoint after every frame: the WAL is repeatedly
         // rewritten and truncated, and a kill right after must still recover everything.
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).walCheckpointBytes(1).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).walCheckpointBytes(1).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE m (id int PRIMARY KEY, v text)");
             for (int i = 1; i <= 20; i++) {
@@ -186,7 +186,7 @@ class PersistenceTest {
         }
         a.abandon(); // stands in for a process killed before a clean shutdown
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT count(*), min(id), max(id) FROM m")) {
                 assertTrue(rs.next());
@@ -204,7 +204,7 @@ class PersistenceTest {
 
     @Test
     void searchPathSessionSettingIsReplayedAroundDdl(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(a); Statement s = c.createStatement()) {
             s.execute("CREATE SCHEMA app");
             s.execute("SET search_path TO app");
@@ -215,7 +215,7 @@ class PersistenceTest {
         }
         a.abandon(); // stands in for a process killed before a clean shutdown
 
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
         try (Connection c = connect(b); Statement s = c.createStatement()) {
             try (ResultSet rs = s.executeQuery("SELECT v FROM app.t WHERE id = 1")) {
                 assertTrue(rs.next());

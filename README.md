@@ -299,18 +299,21 @@ Supported database management commands:
 
 ## Disk Persistence (磁盘持久化)
 
-默认纯内存。给 `dataDir` 后启用「检查点 + 写前日志（WAL）」：
+默认纯内存。是否启用持久化由显式开关 `persistenceEnabled(true)` 决定，不根据路径是否配置来猜测：
 
 ```java
 try (Memgres db = Memgres.builder()
         .port(0)
-        .dataDir("/var/lib/memgres")   // null/空 = 纯内存
+        .persistenceEnabled(true)      // 默认 false = 纯内存；必须显式打开
+        .dataDir("/var/lib/memgres")   // persistenceEnabled=true 时必须非空
         .walSync(true)                 // 默认 true：每次提交 fsync 后才返回
         .walCheckpointBytes(32 << 20)  // WAL 超过该字节数触发检查点，默认 32MB
         .build().start()) {
     // 启动时先回放 ckpt + WAL，恢复完成后才开始监听端口
 }
 ```
+
+开关与路径必须一致，启动时不匹配就直接报错，不会静默退化或忽略配置：`persistenceEnabled=true` 但 `dataDir` 为空/未配置时报错；`persistenceEnabled=false`（含默认）但配置了 `dataDir` 时同样报错。这样路径拼错、开关漏开或环境变量未注入都不会伪装成「已落盘」的内存库。
 
 落盘内容与语义：
 

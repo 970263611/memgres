@@ -41,11 +41,11 @@ class PersistenceDeltaPreparedInterplayTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static Memgres openWithThreshold(Path dir, long checkpointBytes) {
-        return Memgres.builder().port(0).dataDir(dir.toString())
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).walCheckpointBytes(checkpointBytes).build().start();
     }
 

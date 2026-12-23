@@ -92,7 +92,7 @@ class PersistenceRandomSigkillTest {
             assertTrue(confirmed <= MAX_STEPS, "seed " + seed + ": unexpected step " + confirmed);
 
             Model model = new Model(confirmed);
-            Memgres db = Memgres.builder().port(0).dataDir(dir.toString())
+            Memgres db = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                     .walCheckpointBytes(CHECKPOINT_BYTES).build().start();
             try (Connection c = connect(db)) {
                 List<String> actual = new ArrayList<>();
@@ -124,7 +124,7 @@ class PersistenceRandomSigkillTest {
             db.abandon();
 
             // A second crash right after recovery must not disturb the recovered state.
-            Memgres again = Memgres.builder().port(0).dataDir(dir.toString())
+            Memgres again = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                     .walCheckpointBytes(CHECKPOINT_BYTES).build().start();
             try (Connection c = connect(again)) {
                 assertTrue(Integer.parseInt(scalar(c, "SELECT count(*) FROM k")) >= model.values.size(),

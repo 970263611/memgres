@@ -37,11 +37,11 @@ class PersistenceMultiDatabaseFaultTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static Memgres openWithPrepared(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString())
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(10).build().start();
     }
 

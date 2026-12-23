@@ -147,6 +147,9 @@ public final class Persistence implements Closeable {
     private java.nio.channels.FileLock dirLock;
     private long lsn = 0;
     private long walBytes = 0;
+    /** WAL bytes appended since the last checkpoint. Retained WAL for the previous generation
+     *  stays on disk, so the file size alone cannot be used as the checkpoint trigger. */
+    private long walBytesSinceCheckpoint = 0;
     private boolean closed = false;
 
     /** Set once a disk write failed: the on-disk state can no longer be trusted to reflect memory. */
@@ -1109,11 +1112,12 @@ public final class Persistence implements Closeable {
                 if (fsync) walChannel.force(false);
                 lsn = frameLsn;
                 walBytes += frame.length;
+                walBytesSinceCheckpoint += frame.length;
             } catch (IOException e) {
                 markFailed(e);
                 throw ioFailure("write-ahead log frame", e);
             }
-            if (checkpointBytes > 0 && walBytes >= checkpointBytes) {
+            if (checkpointBytes > 0 && walBytesSinceCheckpoint >= checkpointBytes) {
                 try {
                     runCheckpoint();
                 } catch (IOException e) {
@@ -1176,6 +1180,7 @@ public final class Persistence implements Closeable {
         atomicMove(tmp, ckptPath);
         rewriteWalFromReplay(rr, prevLsn);
         lsn = Math.max(lsn, rr.lsn);
+        walBytesSinceCheckpoint = 0;
         LOG.info("persistence checkpoint written: lsn={} ddlHistory={} tables={} prepared={} walBytes={}",
                 lsn, ck.ddl.size(), ck.tables.size(), ck.prepared.size(), walBytes);
     }

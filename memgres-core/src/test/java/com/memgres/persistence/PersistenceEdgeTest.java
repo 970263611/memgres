@@ -33,7 +33,7 @@ class PersistenceEdgeTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static void exec(Connection c, String... sqls) throws Exception {
@@ -238,7 +238,7 @@ class PersistenceEdgeTest {
 
     @Test
     void materializedViewSurvivesCheckpointAndNoDataFlag(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).walCheckpointBytes(1).build().start();
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).walCheckpointBytes(1).build().start();
         try (Connection c = connect(a)) {
             exec(c, "CREATE TABLE mvb (id int)");
             exec(c, "INSERT INTO mvb VALUES (1), (2)");
@@ -248,7 +248,7 @@ class PersistenceEdgeTest {
             exec(c, "CREATE MATERIALIZED VIEW mv_nodata AS SELECT id FROM mvb WITH NO DATA");
         }
         a.abandon();
-        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).walCheckpointBytes(1).build().start();
+        Memgres b = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).walCheckpointBytes(1).build().start();
         try (Connection c = connect(b)) {
             assertEquals(List.of("1", "2", "3"), rows(c, "SELECT id FROM mv_ck ORDER BY id"));
             try {

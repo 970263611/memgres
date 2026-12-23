@@ -31,7 +31,7 @@ class PersistenceDdlCompactionSemanticsTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString())
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .walCheckpointBytes(CHECKPOINT_BYTES).build().start();
     }
 

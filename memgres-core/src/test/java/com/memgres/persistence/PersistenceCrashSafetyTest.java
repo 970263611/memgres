@@ -57,7 +57,7 @@ class PersistenceCrashSafetyTest {
     }
 
     private static Memgres open(Path dir) {
-        return Memgres.builder().port(0).dataDir(dir.toString()).build().start();
+        return Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true).build().start();
     }
 
     private static void exec(Connection c, String... sqls) throws Exception {
@@ -257,7 +257,7 @@ class PersistenceCrashSafetyTest {
 
     @Test
     void rollbackPreparedDoesNotRewindSequenceAcrossCrash(@TempDir Path dir) throws Exception {
-        Memgres a = Memgres.builder().port(0).dataDir(dir.toString())
+        Memgres a = Memgres.builder().port(0).dataDir(dir.toString()).persistenceEnabled(true)
                 .maxPreparedTransactions(5).build().start();
         try (Connection c = connect(a)) {
             exec(c, "CREATE SEQUENCE psq");
